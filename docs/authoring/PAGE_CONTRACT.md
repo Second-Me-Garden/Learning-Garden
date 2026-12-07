@@ -160,3 +160,11 @@ A lit diagram step is a tint, a heavier stroke and a glow; a box with a topic co
 2. Render what you changed and read the PNGs: every new or changed diagram with `sh scripts/render-diagram.sh <page> <0|1|2> all` (step 0 at 1440 px light and dark, each lit step at 390 px), and after a stylesheet or header change one page per topic with `sh scripts/render-page.sh <page>`. The scripts find Chrome on macOS or a `chromium` on Linux (`LG_BROWSER` overrides) and write under `.renders/`.
 3. `sh scripts/leak-scan.sh --against main <changed pages>`: no page may show more Chinese in English mode than `main`.
 4. Report: files written, the checker output, which pages were rendered, and every claim you were not sure of. The full list, with what to look for in a render, is `docs/authoring/VERIFICATION.md`.
+
+## Quantum topic additions (2026-12-07)
+
+- Colour: `--qu` (teal, #0e7490 light / #5ccbe0 dark) always means what quantum theory predicts or what was measured to agree with it; a classical prediction is drawn dashed in `--ink-3` (`.box.classical`, `th.classical`). Wavelength colours in spectra (a red Hα line) are physical colours, not topic colours.
+- Interactive simulations: a lesson may add an `h2` 交互模拟 / Interactive simulations after 动画图解, with `div.qsim[data-sim="<name>"]` boxes drawn by `assets/qsim.js` (canvas, no dependencies). Each box holds a paired `noscript` line and is followed by a paired `ul.qsim-try` of things to try. Every formula and constant in `qsim.js` is the one the lesson and its lab code use; control labels are paired spans; canvas text follows the `lg-lang` event and the theme. They do not replace the two stepper diagrams.
+- Maths folds: `details.math` inside a concept, a paired `summary` (span pair) and paired step paragraphs, for derivations the main text only states. Optional; the main text must stand without them.
+- Unpublished lessons: the overview lists them as `li.soon` without a link or `data-phase`, and the hub track draws `circle.soon` (never `.plot`), so progress counts only published lessons and no link points at a missing page.
+- Labs: Python with numpy pinned (see the lab-setup page); outputs on the pages are real runs, with Python and numpy versions and the date stated.
