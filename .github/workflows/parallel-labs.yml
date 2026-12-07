@@ -34,9 +34,13 @@ env:
 
 jobs:
   mac:
-    name: OpenMP on Apple Silicon (macos-15)
-    runs-on: macos-15
+    name: OpenMP on Apple Silicon (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15]
     defaults:
       run:
         shell: bash -eo pipefail {0}
@@ -85,11 +89,13 @@ jobs:
             done
           done | tee ../out/p5-matmul_omp.txt
           nm -u matmul_omp | grep kmpc_dispatch | tee -a ../out/p5-matmul_omp.txt
+      # Apple clang 17 (the macos-15 image) has no std::jthread; the step records that and moves on.
       - name: Phase 5 Lab A, the hand-written matmul_threads on the same machine
         working-directory: lab
+        continue-on-error: ${{ matrix.os == 'macos-15' }}
         run: |
-          clang++ -std=c++20 -O2 -Wall matmul_threads.cpp -o matmul_threads
-          ./matmul_threads | tee ../out/p5-matmul_threads.txt
+          clang++ -std=c++20 -O2 -Wall matmul_threads.cpp -o matmul_threads 2>&1 | tee ../out/p5-matmul_threads.txt
+          ./matmul_threads | tee -a ../out/p5-matmul_threads.txt
       - name: Phase 5 Lab B, fib_omp cutoff table (route 1)
         working-directory: lab
         run: |
@@ -102,7 +108,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: parallel-labs-macos
+          name: parallel-labs-${{ matrix.os }}
           path: out/
 
   linux:
@@ -151,49 +157,67 @@ jobs:
           gcc -O2 -Wall -fopenmp fib_omp.c -o fib_omp
           { for c in 35 30 25 20 15 10; do ./fib_omp 42 $c; done
             OMP_NUM_THREADS=2 ./fib_omp 42 25; } | tee ../out/p5-fib_omp.txt
-      - name: Phase 7 Lab B, mm_portable with g++ (arm64 only, it uses NEON)
+      - name: Phase 7 Lab B, mm_portable with g++ (arm64 only, it uses NEON), and with clang++ for comparison
         if: matrix.os == 'ubuntu-24.04-arm'
         working-directory: lab
         run: |
+          sudo apt-get install -y -q clang >/dev/null
           g++ -std=c++20 -O2 -g mm_portable.cpp -o mm_portable
-          { ./mm_portable auto && ./mm_portable neon; } | tee ../out/p7-mm_portable.txt
-      - name: Phase 7 Lab B, install perf
+          clang++ -std=c++20 -O2 -g mm_portable.cpp -o mm_portable_clang
+          { echo '# g++'; ./mm_portable auto && ./mm_portable neon
+            echo "# $(clang++ --version | head -n 1)"; ./mm_portable_clang auto && ./mm_portable_clang neon
+            echo '# g++ -O3'; g++ -std=c++20 -O3 -g mm_portable.cpp -o mm_portable_o3 && ./mm_portable_o3 auto && ./mm_portable_o3 neon
+          } | tee ../out/p7-mm_portable.txt
+          # How many instructions each inner loop has, and whether the 16 accumulators stay in registers
+          for b in mm_portable mm_portable_clang; do
+            for f in tile_neon rows_auto; do
+              echo "## $b $f: fmla / ldr+ldp / str+stp / branches"
+              objdump -d --no-show-raw-insn -C "$b" | awk -v f="$f" '$0 ~ "<"f"\\(" {on=1; next} on && /^$/ {exit} on' > fn.s
+              printf '%s ' "$(grep -c fmla fn.s)" "$(grep -cE '\bld(r|p|1)' fn.s)" "$(grep -cE '\bst(r|p|1)' fn.s)" "$(grep -cE '\bb(\.|  |l?r? )|\bc[bt]n?z' fn.s)"; echo
+            done
+          done | tee ../out/p7-objdump.txt
+          objdump -d --no-show-raw-insn -C mm_portable | awk '/<tile_neon\(/ {on=1} on && /^$/ {exit} on' | head -120 > ../out/p7-tile_neon-gcc.s
+          objdump -d --no-show-raw-insn -C mm_portable_clang | awk '/<tile_neon\(/ {on=1} on && /^$/ {exit} on' | head -120 > ../out/p7-tile_neon-clang.s
+      - name: Phase 7 Lab B, step 1 on this machine
         if: matrix.os == 'ubuntu-24.04-arm'
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y -q linux-tools-common linux-tools-generic
-          perf --version | tee out/p7-perf.txt
-          echo "perf_event_paranoid before: $(cat /proc/sys/kernel/perf_event_paranoid)" | tee -a out/p7-perf.txt
-          ls /sys/bus/event_source/devices/ | tee -a out/p7-perf.txt
-          dmesg 2>/dev/null | grep -i -E 'pmu|perf' | head || sudo dmesg | grep -i -E 'pmu|perf' | head | tee -a out/p7-perf.txt || true
-      - name: Phase 7 Lab B, perf stat (software events, then hardware events)
+          { perf --version; nproc
+            echo "perf_event_paranoid: $(cat /proc/sys/kernel/perf_event_paranoid)"
+            ls /sys/bus/event_source/devices/
+            sudo dmesg | grep -i -E 'hw perfevents|PMUv3' || true
+            sudo sysctl -w kernel.perf_event_paranoid=1
+          } | tee out/p7-perf.txt
+      - name: Phase 7 Lab B, perf stat exactly as the page writes it (software events, then hardware events)
         if: matrix.os == 'ubuntu-24.04-arm'
         working-directory: lab
         run: |
-          {
-          echo '$ perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable auto'
-          perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable auto 2>&1 || true
-          echo '$ perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable neon'
-          perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable neon 2>&1 || true
-          echo '$ perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable auto'
-          perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable auto 2>&1 || true
-          echo '$ perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable neon'
-          perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable neon 2>&1 || true
-          echo '# again with sudo'
-          sudo perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable auto 2>&1 || true
-          sudo perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable neon 2>&1 || true
-          } | tee ../out/p7-perf-stat.txt
+          for e in task-clock,context-switches,cpu-migrations,page-faults cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses; do
+            for v in auto neon; do
+              echo "\$ perf stat -r 5 -e $e ./mm_portable $v"
+              perf stat -r 5 -e $e ./mm_portable $v 2>&1
+            done
+          done | tee ../out/p7-perf-stat.txt
+          echo '# the same counters for the clang++ build' | tee -a ../out/p7-perf-stat.txt
+          for v in auto neon; do
+            perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses ./mm_portable_clang $v 2>&1
+          done | tee -a ../out/p7-perf-stat.txt
       - name: Phase 7 Lab B, perf record, report and annotate
         if: matrix.os == 'ubuntu-24.04-arm'
         working-directory: lab
         run: |
           {
-          sudo perf record -g -o auto.data ./mm_portable auto 2>&1 || true
-          sudo perf report -i auto.data --stdio --sort symbol 2>&1 | head -30 || true
-          sudo perf annotate -i auto.data --stdio -s rows_auto 2>&1 | head -60 || true
-          sudo perf record -g -o neon.data ./mm_portable neon 2>&1 || true
-          sudo perf report -i neon.data --stdio --sort symbol 2>&1 | head -30 || true
-          sudo perf annotate -i neon.data --stdio -s tile_neon 2>&1 | head -60 || true
+          perf record -g -o auto.data ./mm_portable auto 2>&1
+          perf report -i auto.data --stdio --sort symbol 2>&1 | head -30
+          echo '$ perf annotate -i auto.data --stdio -s rows_auto | head -60'
+          perf annotate -i auto.data --stdio -s rows_auto 2>&1 | head -60 || true
+          echo '$ perf report -i auto.data --stdio --no-children --sort symbol | head -20'
+          perf report -i auto.data --stdio --no-children --sort symbol 2>&1 | grep -v '^$' | head -20
+          echo "$ perf annotate -i auto.data --stdio -s 'rows_auto(int, int)' | head -60"
+          perf annotate -i auto.data --stdio -s 'rows_auto(int, int)' 2>&1 | head -60 || true
+          perf record -g -o neon.data ./mm_portable neon 2>&1
+          perf report -i neon.data --stdio --no-children --sort symbol 2>&1 | grep -v '^$' | head -20
+          echo "$ perf annotate -i neon.data --stdio -s 'tile_neon(int, int)' | head -80"
+          perf annotate -i neon.data --stdio -s 'tile_neon(int, int)' 2>&1 | head -80 || true
           } | tee ../out/p7-perf-record.txt
       - uses: actions/upload-artifact@v4
         if: always()
