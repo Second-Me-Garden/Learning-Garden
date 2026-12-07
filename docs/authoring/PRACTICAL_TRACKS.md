@@ -31,7 +31,7 @@ stage pages"); each track has its own syllabus with stages, labs and a verificat
 | Parallel | Mac (Apple clang, lldb) or Linux (g++, gdb) | Linux x86 sandbox | `parallel-practical.yml`: x86 and arm64 Linux, macos-15 and macos-26 |
 | ROS 2 | Docker `ros:jazzy` on the Mac | Docker in the Linux sandbox | planned: ROS 2 container job on Linux runners |
 | GPU (CUDA) | Colab / rented NVIDIA GPU | compile with `nvcc` in the CUDA container; no GPU, GPU output 未运行 | planned: compile-only job |
-| LLM inference | rented NVIDIA GPU | Triton kernels under the CPU interpreter, reference checks; GPU output 未运行 | planned |
+| LLM inference | rented NVIDIA GPU, or `python:3.12` container on the Mac for the interpreter | Triton kernels under the CPU interpreter, reference checks; GPU output 未运行 | `llm-practical.yml`: x86 and arm64 Linux, `TRITON_INTERPRET=1` |
 
 Founder's choice for the two GPU tracks (decision card, 2026-12-07): 「先写，CPU 能验的先验」. Verify on CPU
 whatever can be verified there; mark GPU-only output not run; he may fill it in later on Colab.
@@ -72,7 +72,7 @@ and 2 are built (PR #20); they get the step-by-step walkthroughs this plan adds.
 3. An overlapped pipeline: streams, pinned memory and CUDA graphs, measured with Nsight Systems.
 4. A PyTorch custom operator: CUDA extension with tests against the reference and a benchmark.
 
-### LLM Inference Kernels (4 stages, planned syllabus `LLM_PRACTICAL_SYLLABUS.md`)
+### LLM Inference Kernels (4 stages, syllabus `LLM_PRACTICAL_SYLLABUS.md`; Practical 1 built)
 
 1. A fused kernel in Triton: residual-add + RMSNorm, tested against PyTorch (CPU interpreter) and
    benchmarked on a GPU.
