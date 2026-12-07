@@ -1,0 +1,45 @@
+name: llm practical
+
+# Runs the tests of LLM Inference Practical 1 under Triton's CPU interpreter, the way a learner
+# runs them in a Linux container on the Mac (arm64) or on any x86 Linux machine. No GPU: this
+# checks correctness only; bench.py is expected to exit and say that it needs a CUDA GPU.
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - 'topics/llm-inference-kernels/practical-*/lab/**'
+      - '.github/workflows/llm-practical.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  interpreter:
+    name: pytest under TRITON_INTERPRET=1 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    container: python:3.12
+    defaults:
+      run:
+        working-directory: topics/llm-inference-kernels/practical-1-fused-add-rmsnorm/lab
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: |
+          pip install -q -r requirements.txt
+          python -c "import torch, triton, platform; print(platform.machine(), 'torch', torch.__version__, 'triton', triton.__version__)"
+      - name: Tests
+        env:
+          TRITON_INTERPRET: "1"
+        run: python -m pytest -v
+      - name: bench.py refuses to run without a GPU
+        run: |
+          set +e
+          python bench.py; code=$?
+          test "$code" -ne 0
