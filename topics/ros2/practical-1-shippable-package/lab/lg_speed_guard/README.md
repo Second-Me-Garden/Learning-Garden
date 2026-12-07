@@ -8,11 +8,20 @@ cmd_vel_in (geometry_msgs/Twist) ──► speed_guard ──► cmd_vel (geomet
 scan (sensor_msgs/LaserScan) ──────►
 ```
 
-- Forward speed is capped at `max_speed`.
-- Within `slow_distance` of the nearest return in the forward sector (`forward_fov_deg`) the cap ramps down
-  linearly; at `stop_distance` or closer, forward speed is 0. Reversing and turning pass through.
-- If no scan has arrived for `scan_timeout` seconds, the node publishes a zero command (fail safe).
-- Parameter updates that would make `slow_distance <= stop_distance` or `max_speed <= 0` are rejected.
+## Requirements and the tests that check them
+
+| ID | Requirement | Checked by |
+| --- | --- | --- |
+| R1 | Forward and reverse speed never exceed `max_speed`. | `LimitForward.NeverAboveMaxSpeed`, `LimitForward.ReversingIsAllowedButClamped` |
+| R2 | At `stop_distance` or closer, forward speed is 0. | `LimitForward.StopsAtOrInsideStopDistance`, `test_stops_in_front_of_obstacle` |
+| R3 | Between `stop_distance` and `slow_distance` the cap falls linearly; beyond `slow_distance` the request passes unchanged. | `LimitForward.RampsLinearlyInBetween`, `LimitForward.FreeRoadKeepsTheRequest`, `test_slows_down`, `test_free_road` |
+| R4 | Only valid returns within `forward_fov_deg` straight ahead count (NaN, inf and out-of-range readings are ignored). | `NearestAhead.IgnoresInvalidAndSideReturns` |
+| R5 | With no scan for `scan_timeout` seconds, the node publishes a zero command (fail safe). | `test_stops_without_scan` |
+| R6 | A parameter change that would make `slow_distance <= stop_distance` or `max_speed <= 0` is rejected, and the old values stay in force. | `CheckLimits.RejectsNonsense`, `test_rejects_bad_parameters` |
+
+Turning (`angular.z`) always passes through unchanged. Unit tests (`test/test_speed_limit.cpp`) check the rule
+on its own; launch tests (`test/test_speed_guard_launch.py`) start the node and check it through its topics
+and its parameter service.
 
 ## Build, test, run
 

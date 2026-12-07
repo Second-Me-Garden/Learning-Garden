@@ -8,6 +8,8 @@ import launch_testing.actions
 import pytest
 import rclpy
 from geometry_msgs.msg import Twist
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import SetParameters
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import LaserScan
 
@@ -75,3 +77,20 @@ class TestSpeedGuard(unittest.TestCase):
         self.drive(5.0, 0.4)          # a fresh scan first
         time.sleep(1.0)               # then the scan goes stale
         self.assertEqual(self.drive(None, 0.4, seconds=1.0), 0.0)
+
+    def set_double(self, name, value):
+        """Ask speed_guard to change one parameter; return the SetParametersResult."""
+        client = self.node.create_client(SetParameters, '/speed_guard/set_parameters')
+        self.assertTrue(client.wait_for_service(timeout_sec=5.0))
+        value = ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=value)
+        future = client.call_async(
+            SetParameters.Request(parameters=[Parameter(name=name, value=value)]))
+        rclpy.spin_until_future_complete(self.node, future, timeout_sec=5.0)
+        return future.result().results[0]
+
+    def test_rejects_bad_parameters(self):
+        result = self.set_double('slow_distance', 0.2)    # below stop_distance 0.3
+        self.assertFalse(result.successful)
+        self.assertEqual(result.reason, 'slow_distance must be > stop_distance')
+        # The old value is still in force: halfway between 0.3 and 1.0 is still 0.25.
+        self.assertAlmostEqual(self.drive(0.65, 0.5), 0.25, places=6)
