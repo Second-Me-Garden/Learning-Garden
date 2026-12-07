@@ -1,0 +1,62 @@
+name: parallel practical
+
+# Runs the Parallel Programming practical stages' checks on Linux and on Apple Silicon:
+# Practical 1, the concurrency bug range (scripts/parallel-labs/bug-range.sh). Each ticket as
+# handed out must show its symptom and be reported by its tool, and each fixed program must be
+# clean three times in a row. The logs are printed into the job log and uploaded.
+#
+#   ubuntu-24.04       x86-64, g++ (the page's Linux route)
+#   ubuntu-24.04-arm   arm64 Linux, g++ (weak memory ordering, like Apple Silicon)
+#   macos-15, macos-26 Apple Silicon (virtualised M1), Apple clang (the page's Mac route)
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - 'topics/parallel-programming/practical-*/lab/**'
+      - 'scripts/parallel-labs/**'
+      - '.github/workflows/parallel-practical.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parallel-practical-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bug-range:
+    name: Practical 1 bug range (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04,     cxx: g++ }
+          - { os: ubuntu-24.04-arm, cxx: g++ }
+          - { os: macos-15,         cxx: clang++ }
+          - { os: macos-26,         cxx: clang++ }
+    steps:
+      - uses: actions/checkout@v4
+      # GitHub's Ubuntu 24.04 images map memory with high ASLR entropy, which ThreadSanitizer
+      # rejects ("unexpected memory mapping"); lowering it is the documented workaround.
+      - name: Allow ThreadSanitizer's memory layout
+        if: runner.os == 'Linux'
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Run the range
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: scripts/parallel-labs/bug-range.sh "$RUNNER_TEMP/range"
+      - name: Print the tool reports the page quotes
+        if: always()
+        run: |
+          for f in handed-out/config.tsan.log handed-out/bank.tsan.log handed-out/jobs.asan.log; do
+            echo "=== $f"; head -n 40 "$RUNNER_TEMP/range/$f" || true
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bug-range-${{ matrix.os }}
+          path: ${{ runner.temp }}/range/**/*.log
