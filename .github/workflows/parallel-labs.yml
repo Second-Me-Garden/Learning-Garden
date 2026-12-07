@@ -162,14 +162,15 @@ jobs:
         working-directory: lab
         run: |
           sudo apt-get install -y -q clang >/dev/null
-          g++ -std=c++20 -O2 -g mm_portable.cpp -o mm_portable
+          g++ -std=c++20 -O3 -g mm_portable.cpp -o mm_portable
+          g++ -std=c++20 -O2 -g mm_portable.cpp -o mm_portable_o2
           clang++ -std=c++20 -O2 -g mm_portable.cpp -o mm_portable_clang
-          { echo '# g++'; ./mm_portable auto && ./mm_portable neon
-            echo "# $(clang++ --version | head -n 1)"; ./mm_portable_clang auto && ./mm_portable_clang neon
-            echo '# g++ -O3'; g++ -std=c++20 -O3 -g mm_portable.cpp -o mm_portable_o3 && ./mm_portable_o3 auto && ./mm_portable_o3 neon
+          { echo '# g++ -O3 (the page's command)'; ./mm_portable auto && ./mm_portable neon
+            echo '# g++ -O2'; ./mm_portable_o2 auto && ./mm_portable_o2 neon
+            echo "# $(clang++ --version | head -n 1), -O2"; ./mm_portable_clang auto && ./mm_portable_clang neon
           } | tee ../out/p7-mm_portable.txt
           # The inner loop of tile_neon as each compiler emitted it: are the 16 accumulators in registers?
-          for b in mm_portable mm_portable_clang mm_portable_o3; do
+          for b in mm_portable mm_portable_o2 mm_portable_clang; do
             echo "## $b: tile_neon"
             nm -C "$b" | grep -E 'tile_neon|rows_auto'
             objdump -d -C --no-show-raw-insn "$b" | awk '/<tile_neon\(int, int\)>:/,/^$/' | head -140
@@ -193,9 +194,11 @@ jobs:
               perf stat -r 5 -e $e ./mm_portable $v 2>&1
             done
           done | tee ../out/p7-perf-stat.txt
-          echo '# the same counters for the clang++ build' | tee -a ../out/p7-perf-stat.txt
-          for v in auto neon; do
-            perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses ./mm_portable_clang $v 2>&1
+          for b in mm_portable_o2 mm_portable_clang; do
+            for v in auto neon; do
+              echo "\$ perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses ./$b $v"
+              perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses ./$b $v 2>&1
+            done
           done | tee -a ../out/p7-perf-stat.txt
       - name: Phase 7 Lab B, perf record, report and annotate
         if: matrix.os == 'ubuntu-24.04-arm'
@@ -208,17 +211,15 @@ jobs:
           perf report -i auto.data --stdio --sort symbol 2>/dev/null | head -30
           echo '$ perf report -i auto.data --stdio --no-children --sort symbol | head -30'
           perf report -i auto.data --stdio --no-children --sort symbol 2>/dev/null | head -30
-          for s in rows_auto 'rows_auto(int, int)' _ZL9rows_autoii; do
+          for s in rows_auto 'rows_auto(int, int)'; do
             echo "$ perf annotate -i auto.data --stdio -s '$s' | head -60"
             perf annotate -i auto.data --stdio -s "$s" 2>&1 | head -60
           done
-          echo '$ perf annotate -i auto.data --stdio | head -60   (no symbol: the hottest one first)'
-          perf annotate -i auto.data --stdio 2>&1 | head -60
           perf record -g -o neon.data ./mm_portable neon 2>&1
           echo '$ perf report -i neon.data --stdio --no-children --sort symbol | head -30'
           perf report -i neon.data --stdio --no-children --sort symbol 2>/dev/null | head -30
-          echo '$ perf annotate -i neon.data --stdio | head -90'
-          perf annotate -i neon.data --stdio 2>&1 | head -90
+          echo "$ perf annotate -i neon.data --stdio -s 'tile_neon(int, int)' | head -90"
+          perf annotate -i neon.data --stdio -s 'tile_neon(int, int)' 2>&1 | head -90
           } | tee ../out/p7-perf-record.txt
       - name: Phase 5 Lab B on arm64 Linux, fib_omp with LLVM's libomp (clang) beside GCC's libgomp
         if: matrix.os == 'ubuntu-24.04-arm'
