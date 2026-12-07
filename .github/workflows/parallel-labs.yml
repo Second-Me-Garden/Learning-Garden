@@ -1,0 +1,202 @@
+name: parallel labs
+
+# Runs the Parallel Programming labs that the lab Mac could not run when the pages were written:
+# the OpenMP smoke test (both Homebrew routes), Phase 5's OpenMP labs, and Phase 7's perf lab.
+# The code is extracted from the lesson pages themselves (scripts/extract-lab-code.mjs), so what
+# runs here is exactly what the pages show. Each job prints its outputs and uploads them.
+#
+#   macos-15          Apple Silicon (M1, virtualised): the pages' own commands, unchanged
+#   ubuntu-24.04-arm  arm64 Linux VM: Phase 7 Lab B (g++ and perf), the stand-in for the Debian guest
+#   ubuntu-24.04      x86-64 Linux: the same OpenMP labs with GCC, for the x86 comparison
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - 'topics/parallel-programming/lab-setup/index.html'
+      - 'topics/parallel-programming/phase-5-structured-parallelism/index.html'
+      - 'topics/parallel-programming/phase-7-measurement-and-capstone/index.html'
+      - 'scripts/extract-lab-code.mjs'
+      - '.github/workflows/parallel-labs.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: parallel-labs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SETUP: topics/parallel-programming/lab-setup/index.html
+  P5: topics/parallel-programming/phase-5-structured-parallelism/index.html
+  P7: topics/parallel-programming/phase-7-measurement-and-capstone/index.html
+
+jobs:
+  mac:
+    name: OpenMP on Apple Silicon (macos-15)
+    runs-on: macos-15
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract the lab code from the pages
+        run: |
+          mkdir -p out
+          node scripts/extract-lab-code.mjs "$SETUP" lab omp_smoke.c
+          node scripts/extract-lab-code.mjs "$P5" lab matmul_omp.c matmul_threads.cpp fib_omp.c
+      - name: The machine
+        run: |
+          { date -u; sw_vers; uname -m; sysctl -n machdep.cpu.brand_string
+            sysctl hw.ncpu hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu hw.cachelinesize 2>&1 || true
+            clang --version | head -n 1; } | tee out/machine.txt
+      - name: Lab setup, route 1 (Homebrew libomp with Apple clang), exactly as the page writes it
+        working-directory: lab
+        run: |
+          brew install libomp
+          brew info --json=v2 libomp | python3 -c 'import json,sys; print("libomp", json.load(sys.stdin)["formulae"][0]["installed"][0]["version"])' | tee ../out/route1.txt
+          clang -O2 -Xclang -fopenmp \
+            -I"$(brew --prefix libomp)/include" \
+            -L"$(brew --prefix libomp)/lib" -lomp \
+            omp_smoke.c -o omp_smoke
+          ./omp_smoke | tee -a ../out/route1.txt
+      - name: Lab setup, route 2 (Homebrew llvm's clang), exactly as the page writes it
+        working-directory: lab
+        run: |
+          brew install llvm
+          "$(brew --prefix llvm)/bin/clang" --version | head -n 1 | tee ../out/route2.txt
+          "$(brew --prefix llvm)/bin/clang" -O2 -fopenmp omp_smoke.c -o omp_smoke2
+          ./omp_smoke2 | tee -a ../out/route2.txt
+      - name: Phase 5 Lab A, matmul_omp with every schedule (route 1)
+        working-directory: lab
+        run: |
+          clang -O2 -Wall -Xclang -fopenmp \
+            -I"$(brew --prefix libomp)/include" \
+            -L"$(brew --prefix libomp)/lib" -lomp \
+            matmul_omp.c -o matmul_omp
+          export OMP_NUM_THREADS=$(sysctl -n hw.ncpu)
+          for round in 1 2; do
+            echo "# round $round"
+            for s in static static,1 dynamic,1 dynamic,8 dynamic,64 guided; do
+              OMP_SCHEDULE=$s ./matmul_omp full
+              OMP_SCHEDULE=$s ./matmul_omp t
+            done
+          done | tee ../out/p5-matmul_omp.txt
+          nm -u matmul_omp | grep kmpc_dispatch | tee -a ../out/p5-matmul_omp.txt
+      - name: Phase 5 Lab A, the hand-written matmul_threads on the same machine
+        working-directory: lab
+        run: |
+          clang++ -std=c++20 -O2 -Wall matmul_threads.cpp -o matmul_threads
+          ./matmul_threads | tee ../out/p5-matmul_threads.txt
+      - name: Phase 5 Lab B, fib_omp cutoff table (route 1)
+        working-directory: lab
+        run: |
+          clang -O2 -Wall -Xclang -fopenmp \
+            -I"$(brew --prefix libomp)/include" \
+            -L"$(brew --prefix libomp)/lib" -lomp \
+            fib_omp.c -o fib_omp
+          { for c in 35 30 25 20 15 10; do ./fib_omp 42 $c; done
+            OMP_NUM_THREADS=2 ./fib_omp 42 25; } | tee ../out/p5-fib_omp.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parallel-labs-macos
+          path: out/
+
+  linux:
+    name: OpenMP and perf on Linux (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, ubuntu-24.04]
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract the lab code from the pages
+        run: |
+          mkdir -p out
+          node scripts/extract-lab-code.mjs "$P5" lab matmul_omp.c matmul_threads.cpp fib_omp.c
+          node scripts/extract-lab-code.mjs "$P7" lab mm_portable.cpp
+      - name: The machine
+        run: |
+          { date -u; uname -srm; nproc; lscpu | grep -E 'Model name|Vendor|^CPU\(s\)|Thread|Core|L1d|L2|L3' || true
+            gcc --version | head -n 1; } | tee out/machine.txt
+      - name: Phase 5 Lab A, matmul_omp with every schedule (GCC, libgomp)
+        working-directory: lab
+        run: |
+          gcc -O2 -Wall -fopenmp matmul_omp.c -o matmul_omp
+          export OMP_NUM_THREADS=$(nproc)
+          for round in 1 2; do
+            echo "# round $round"
+            for s in static static,1 dynamic,1 dynamic,8 dynamic,64 guided; do
+              OMP_SCHEDULE=$s ./matmul_omp full
+              OMP_SCHEDULE=$s ./matmul_omp t
+            done
+          done | tee ../out/p5-matmul_omp.txt
+          nm -u matmul_omp | grep -E 'GOMP_(loop|parallel)' | tee -a ../out/p5-matmul_omp.txt
+      - name: Phase 5 Lab A, matmul_threads
+        working-directory: lab
+        run: |
+          g++ -std=c++20 -O2 -Wall matmul_threads.cpp -o matmul_threads
+          ./matmul_threads | tee ../out/p5-matmul_threads.txt
+      - name: Phase 5 Lab B, fib_omp cutoff table
+        working-directory: lab
+        run: |
+          gcc -O2 -Wall -fopenmp fib_omp.c -o fib_omp
+          { for c in 35 30 25 20 15 10; do ./fib_omp 42 $c; done
+            OMP_NUM_THREADS=2 ./fib_omp 42 25; } | tee ../out/p5-fib_omp.txt
+      - name: Phase 7 Lab B, mm_portable with g++ (arm64 only, it uses NEON)
+        if: matrix.os == 'ubuntu-24.04-arm'
+        working-directory: lab
+        run: |
+          g++ -std=c++20 -O2 -g mm_portable.cpp -o mm_portable
+          { ./mm_portable auto && ./mm_portable neon; } | tee ../out/p7-mm_portable.txt
+      - name: Phase 7 Lab B, install perf
+        if: matrix.os == 'ubuntu-24.04-arm'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" || sudo apt-get install -y -q linux-tools-common linux-tools-generic
+          perf --version | tee out/p7-perf.txt
+          echo "perf_event_paranoid before: $(cat /proc/sys/kernel/perf_event_paranoid)" | tee -a out/p7-perf.txt
+          ls /sys/bus/event_source/devices/ | tee -a out/p7-perf.txt
+          dmesg 2>/dev/null | grep -i -E 'pmu|perf' | head || sudo dmesg | grep -i -E 'pmu|perf' | head | tee -a out/p7-perf.txt || true
+      - name: Phase 7 Lab B, perf stat (software events, then hardware events)
+        if: matrix.os == 'ubuntu-24.04-arm'
+        working-directory: lab
+        run: |
+          {
+          echo '$ perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable auto'
+          perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable auto 2>&1 || true
+          echo '$ perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable neon'
+          perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable neon 2>&1 || true
+          echo '$ perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable auto'
+          perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable auto 2>&1 || true
+          echo '$ perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable neon'
+          perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable neon 2>&1 || true
+          echo '# again with sudo'
+          sudo perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable auto 2>&1 || true
+          sudo perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable neon 2>&1 || true
+          } | tee ../out/p7-perf-stat.txt
+      - name: Phase 7 Lab B, perf record, report and annotate
+        if: matrix.os == 'ubuntu-24.04-arm'
+        working-directory: lab
+        run: |
+          {
+          sudo perf record -g -o auto.data ./mm_portable auto 2>&1 || true
+          sudo perf report -i auto.data --stdio --sort symbol 2>&1 | head -30 || true
+          sudo perf annotate -i auto.data --stdio -s rows_auto 2>&1 | head -60 || true
+          sudo perf record -g -o neon.data ./mm_portable neon 2>&1 || true
+          sudo perf report -i neon.data --stdio --sort symbol 2>&1 | head -30 || true
+          sudo perf annotate -i neon.data --stdio -s tile_neon 2>&1 | head -60 || true
+          } | tee ../out/p7-perf-record.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: parallel-labs-${{ matrix.os }}
+          path: out/
