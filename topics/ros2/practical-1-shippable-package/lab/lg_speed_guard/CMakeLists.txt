@@ -30,7 +30,8 @@ if(BUILD_TESTING)
   ament_add_gtest(test_speed_limit test/test_speed_limit.cpp)
   target_link_libraries(test_speed_limit speed_limit)
 
-  # Each launch test gets a ROS_DOMAIN_ID of its own, so that no other node on the
+  # Each launch test gets a ROS_DOMAIN_ID of its own (only when ROS_DOMAIN_ID is unset;
+  # run "env -u ROS_DOMAIN_ID colcon test" where it is set), so that no other node on the
   # machine (a forgotten speed_guard, a parallel test) can talk to it.
   find_package(ament_cmake_ros REQUIRED)
   find_package(launch_testing_ament_cmake REQUIRED)

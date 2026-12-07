@@ -27,9 +27,13 @@ and its parameter service.
 
 ```
 colcon build --packages-select lg_speed_guard
-colcon test --packages-select lg_speed_guard && colcon test-result --verbose
+colcon test --packages-select lg_speed_guard; colcon test-result --verbose
 ros2 launch lg_speed_guard speed_guard.launch.py
 ```
+
+`colcon test` returns 0 even when tests fail; `colcon test-result` is the one whose exit status counts.
+The launch test runs in a ROS domain of its own only when `ROS_DOMAIN_ID` is unset; where it is set (the
+course's lab container sets 42), run `env -u ROS_DOMAIN_ID colcon test ...`.
 
 Or in Docker: `docker build -t lg_speed_guard . && docker run --rm lg_speed_guard`.
 

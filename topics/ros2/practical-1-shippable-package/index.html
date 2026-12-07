@@ -1,0 +1,1263 @@
+<!doctype html>
+<html lang="zh-CN" data-lang="zh-CN" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="google" content="notranslate">
+<link rel="icon" href="../../../assets/brand/favicon.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Practical 1 · A Package You Could Ship · ROS 2</title>
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="../../../assets/theme.js"></script>
+<script src="../../../assets/lang.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="../../../index.html"><span class="mark" aria-hidden="true"><img src="../../../assets/brand/symbol.svg" alt=""></span><span class="wordmark">Learning Garden</span></a>
+    <a class="crumb" href="../index.html">ROS 2</a>
+    <span class="crumb current" aria-current="page">Practical 1 · A Package You Could Ship</span>
+    <span class="spacer"></span>
+    <button class="lang" type="button" title="Switch to English" aria-label="Switch to English">EN</button>
+    <button class="theme" type="button" title="切换明暗" aria-label="切换明暗">◐</button>
+  </header>
+
+  <p class="meta" lang="zh-CN">实战 1 / 4 · 约 2 周</p><p class="meta" lang="en">Practical 1 / 4 · about 2 weeks</p>
+  <h1>A Package You Could Ship <span class="en" lang="zh-CN">一个能交给别人的软件包：C++ 节点、参数、launch、两层测试、Docker 镜像和 CI</span><span class="en" lang="en">a C++ node with parameters, a launch file, two layers of tests, a Docker image and CI</span></h1>
+<p class="lede" lang="zh-CN">机器人公司的招聘要求里，几乎每一条都写着「熟悉 ROS 2、C++、测试和 CI」。面试官想知道的不是你会不会写一个能跑的节点，而是你写的节点别人能不能拿去用：需求写清楚了没有，每条需求有没有测试，参数填错时会不会出事，换一台机器能不能一条命令构建出来。这一阶段你从零写一个小而完整的软件包 <code>lg_speed_guard</code>：它夹在遥控或规划器和底盘之间，根据激光雷达看到的最近障碍物给速度指令限速，看不见时就停车。逻辑只有几十行，功夫花在把它做成一个可以交付的东西上。</p>
+<p class="lede" lang="en">Nearly every robotics job posting asks for “ROS 2, C++, testing and CI”. What an interviewer wants to know is not whether you can write a node that runs, but whether someone else can use the node you wrote: are the requirements written down, does each one have a test, what happens when a parameter is set wrong, can another machine build it with one command. In this stage you write a small but complete package from nothing, <code>lg_speed_guard</code>. It sits between teleoperation or a planner and the robot base, limits the velocity command according to the nearest obstacle the laser scanner sees, and stops the robot when it cannot see. The logic is a few dozen lines; the effort goes into making it something you can hand over.</p>
+
+  <h2 id="brief" lang="zh-CN">任务</h2><h2 id="brief-en" lang="en">The brief</h2>
+<div class="goals">
+<span lang="zh-CN">写一个 ament_cmake 软件包 <code>lg_speed_guard</code>，里面一个 C++ 节点 <code>speed_guard</code>：</span><span lang="en">Write an ament_cmake package <code>lg_speed_guard</code> holding one C++ node, <code>speed_guard</code>:</span>
+<ul>
+<li lang="zh-CN">订阅 <code>cmd_vel_in</code>（<code>geometry_msgs/msg/Twist</code>，别人发来的速度指令）和 <code>scan</code>（<code>sensor_msgs/msg/LaserScan</code>），发布限速后的 <code>cmd_vel</code>（<code>Twist</code>）。</li>
+<li lang="en">Subscribes to <code>cmd_vel_in</code> (<code>geometry_msgs/msg/Twist</code>, the velocity command someone else sends) and <code>scan</code> (<code>sensor_msgs/msg/LaserScan</code>), and publishes the limited <code>cmd_vel</code> (<code>Twist</code>).</li>
+<li lang="zh-CN">满足下面六条需求，每一条都至少有一个自动测试检查它。</li>
+<li lang="en">Meets the six requirements below, each checked by at least one automatic test.</li>
+<li lang="zh-CN">带一个 launch 文件和一个 YAML 参数文件，一条 <code>ros2 launch</code> 就能起来。</li>
+<li lang="en">Comes with a launch file and a YAML parameter file, so that one <code>ros2 launch</code> starts it.</li>
+<li lang="zh-CN">带一个多阶段 Dockerfile，镜像里只有运行需要的东西；带一个 GitHub Actions 工作流，每次 push 在干净的机器上构建并跑全部测试。</li>
+<li lang="en">Comes with a multi-stage Dockerfile whose image holds only what running needs, and a GitHub Actions workflow that builds and runs every test on a clean machine on each push.</li>
+</ul>
+<div class="table-wrap"><table class="cmp">
+<thead><tr><th>ID</th><th><span lang="zh-CN">需求</span><span lang="en">Requirement</span></th></tr></thead>
+<tbody>
+<tr><td>R1</td><td><span lang="zh-CN">前进和后退速度都不超过参数 <code>max_speed</code>（默认 0.5 m/s）。</span><span lang="en">Forward and reverse speed never exceed the parameter <code>max_speed</code> (default 0.5 m/s).</span></td></tr>
+<tr><td>R2</td><td><span lang="zh-CN">正前方最近障碍物在 <code>stop_distance</code>（默认 0.3 m）以内时，前进速度为 0。</span><span lang="en">When the nearest obstacle straight ahead is within <code>stop_distance</code> (default 0.3 m), forward speed is 0.</span></td></tr>
+<tr><td>R3</td><td><span lang="zh-CN">在 <code>stop_distance</code> 和 <code>slow_distance</code>（默认 1.0 m）之间，速度上限线性下降；超过 <code>slow_distance</code> 不额外限速。</span><span lang="en">Between <code>stop_distance</code> and <code>slow_distance</code> (default 1.0 m) the speed cap falls linearly; beyond <code>slow_distance</code> there is no extra limit.</span></td></tr>
+<tr><td>R4</td><td><span lang="zh-CN">只算正前方 <code>forward_fov_deg</code>（默认 60°）扇区内的有效读数；NaN、inf、超出量程的读数忽略。</span><span lang="en">Only valid readings within the <code>forward_fov_deg</code> (default 60°) sector straight ahead count; NaN, inf and out-of-range readings are ignored.</span></td></tr>
+<tr><td>R5</td><td><span lang="zh-CN">超过 <code>scan_timeout</code>（默认 0.5 s）没收到激光数据，就发布全零指令（失效安全）。</span><span lang="en">With no scan for <code>scan_timeout</code> (default 0.5 s), the node publishes an all-zero command (fail safe).</span></td></tr>
+<tr><td>R6</td><td><span lang="zh-CN">运行中把参数改成不合理的值（<code>slow_distance &lt;= stop_distance</code>、<code>max_speed &lt;= 0</code>）会被拒绝，旧值继续生效。</span><span lang="en">Changing a parameter at run time to a value that makes no sense (<code>slow_distance &lt;= stop_distance</code>, <code>max_speed &lt;= 0</code>) is rejected, and the old values stay in force.</span></td></tr>
+</tbody>
+</table></div>
+</div>
+<div class="note" lang="zh-CN">Phase 7 的毕业项目 <code>scan_guard</code> 是一个 Python 节点，只发一个「该停」的布尔值。这一阶段换成 C++（机器人岗位里最常要求的语言），节点直接改写控制链路上的速度指令，需求更细，并且每一步都有完整的过程讲解。做过毕业项目的话，测试和 Docker 的部分会很眼熟，可以更快通过。</div>
+<div class="note" lang="en">The Phase 7 capstone, <code>scan_guard</code>, is a Python node that only publishes a “should stop” flag. This stage switches to C++ (the language robotics jobs ask for most), the node rewrites the velocity command in the control path itself, the requirements are finer, and every step has a full walkthrough. If you did the capstone, the testing and Docker parts will look familiar and go faster.</div>
+
+  <h2 id="deliver" lang="zh-CN">交付物与验收标准</h2><h2 id="deliver-en" lang="en">Deliverables and acceptance</h2>
+<p lang="zh-CN"><strong>交付物</strong>：一个 git 仓库（可以是私有的），根目录就是软件包 <code>lg_speed_guard</code>：源码、测试、launch 和 YAML、Dockerfile、<code>.github/workflows/ci.yml</code>、README。</p>
+<p lang="en"><strong>Deliverables</strong>: one git repository (private is fine) whose root is the package <code>lg_speed_guard</code>: sources, tests, launch and YAML files, a Dockerfile, <code>.github/workflows/ci.yml</code> and a README.</p>
+<p lang="zh-CN"><strong>验收标准</strong>：下面七条都成立，这一阶段就算完成。每一条都能由别人对着你的仓库检查。</p>
+<p lang="en"><strong>Acceptance criteria</strong>: the stage is done when all seven hold. Each can be checked by someone else against your repository.</p>
+<ol>
+<li lang="zh-CN"><code>colcon build</code> 在开着 <code>-Wall -Wextra -Wpedantic -Werror</code> 的情况下没有警告地通过。</li>
+<li lang="en"><code>colcon build</code> passes with <code>-Wall -Wextra -Wpedantic -Werror</code> on and no warnings.</li>
+<li lang="zh-CN"><code>colcon test</code> 之后 <code>colcon test-result --verbose</code> 显示 0 errors、0 failures；其中至少 7 个 gtest 单元测试和 5 个 launch_testing 集成测试。</li>
+<li lang="en">After <code>colcon test</code>, <code>colcon test-result --verbose</code> shows 0 errors and 0 failures, including at least 7 gtest unit tests and 5 launch_testing integration tests.</li>
+<li lang="zh-CN">README 里有一张表，把 R1 到 R6 每一条对应到检查它的测试名字。</li>
+<li lang="en">The README holds a table that maps each of R1 to R6 to the names of the tests that check it.</li>
+<li lang="zh-CN">故意改坏限速公式（比如把 <code>(nearest - stop) / (slow - stop)</code> 换成 <code>nearest / slow</code>），至少一个测试变红；改回来又变绿。把变红时的输出贴进 README 或提交说明。</li>
+<li lang="en">Break the speed formula on purpose (for example replace <code>(nearest - stop) / (slow - stop)</code> with <code>nearest / slow</code>) and at least one test goes red; undo it and they are green again. Paste the red output into the README or a commit message.</li>
+<li lang="zh-CN"><code>ros2 param set /speed_guard slow_distance 0.2</code> 返回 <code>Setting parameter failed</code> 和原因，节点继续按旧值工作。</li>
+<li lang="en"><code>ros2 param set /speed_guard slow_distance 0.2</code> answers <code>Setting parameter failed</code> with a reason, and the node keeps working with the old values.</li>
+<li lang="zh-CN"><code>docker build</code> 成功，<code>docker run</code> 之后日志里出现启动那行 <code>stop 0.30 m, slow 1.00 m, max 0.50 m/s</code>；挂载另一个 YAML 能改掉参数。</li>
+<li lang="en"><code>docker build</code> succeeds, and after <code>docker run</code> the log shows the start-up line <code>stop 0.30 m, slow 1.00 m, max 0.50 m/s</code>; mounting another YAML changes the parameters.</li>
+<li lang="zh-CN">GitHub Actions 上最近一次运行是绿的（仓库页面上能看到）。不想用 GitHub 的话，本地路线也算完成：在一个干净的 <code>ros:jazzy-ros-base</code> 容器里跑通第 10 步的那条命令，把输出放进 README。</li>
+<li lang="en">The latest GitHub Actions run is green (visible on the repository page). If you would rather not use GitHub, the local route also counts: run the command from Step 10 in a clean <code>ros:jazzy-ros-base</code> container and put its output into the README.</li>
+</ol>
+<div class="note" lang="zh-CN">参考答案在本仓库的 <a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/ros2/practical-1-shippable-package/lab"><code>lab/lg_speed_guard</code></a> 里，<code>ros2 practical</code> 工作流在 GitHub 的 x86 和 arm64 Linux 机器上分别构建、测试并打包它。先自己写，做完再对照。</div>
+<div class="note" lang="en">A reference solution is in this repository’s <a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/ros2/practical-1-shippable-package/lab"><code>lab/lg_speed_guard</code></a>; the <code>ros2 practical</code> workflow builds, tests and packages it on GitHub’s x86 and arm64 Linux machines. Write your own first and compare afterwards.</div>
+
+  <h2 id="prereq" lang="zh-CN">前置</h2><h2 id="prereq-en" lang="en">Prerequisites</h2>
+<ul>
+<li lang="zh-CN">学完 Phase 0–7，尤其是 Phase 1（话题、参数和参数回调）、Phase 3（QoS，<code>SensorDataQoS</code>）、Phase 4（launch 和 YAML 参数文件）和 Phase 7（测试金字塔、launch_testing、Docker、CI）。</li>
+<li lang="en">Phases 0–7, above all Phase 1 (topics, parameters and the parameter callback), Phase 3 (QoS, <code>SensorDataQoS</code>), Phase 4 (launch and YAML parameter files) and Phase 7 (the test pyramid, launch_testing, Docker, CI).</li>
+<li lang="zh-CN"><a href="../lab-setup/index.html">实验环境</a>里的 <code>ros2-lab</code> 容器已经能用：<code>docker compose exec ros bash</code> 能进去，<code>ros2 --help</code> 有输出。Mac 上有 git 和 Docker Desktop。</li>
+<li lang="en">The <code>ros2-lab</code> container from the <a href="../lab-setup/index.html">lab environment</a> works: <code>docker compose exec ros bash</code> gets you in and <code>ros2 --help</code> prints something. git and Docker Desktop are on the Mac.</li>
+<li lang="zh-CN">能读懂 C++17 和一点 Python（launch 文件和 launch 测试是 Python）。</li>
+<li lang="en">You can read C++17 and a little Python (launch files and launch tests are Python).</li>
+</ul>
+
+  <h2 id="background" lang="zh-CN">背景知识</h2><h2 id="background-en" lang="en">Background</h2>
+<p lang="zh-CN">五个概念，每个只讲到够你完成任务为止。</p>
+<p lang="en">Five concepts, each taken only as far as the task needs.</p>
+<h3 lang="zh-CN">1. 需求、接口、测试，三者一一对应</h3><h3 lang="en">1. Requirements, interface, tests: one to one</h3>
+<p lang="zh-CN">一个能交付的软件包，先有一张需求表，每条需求可以被检查（「速度不超过 <code>max_speed</code>」可以检查，「尽量安全」不行）。接口（话题名、消息类型、参数名和默认值）是需求的一部分，因为别人按它接线。然后每条需求至少对应一个测试，在 README 里写成一张表。这张表叫<strong>可追溯性</strong>：评审的人可以从任何一条需求找到检查它的测试，也可以从任何一个测试找到它存在的理由。安全相关的行业标准（比如汽车的 ISO 26262）把这件事做成了硬性要求；小项目里它的作用更朴素：你自己会发现哪条需求还没人检查。</p>
+<p lang="en">A package you can hand over starts with a table of requirements, each of which can be checked (“speed never exceeds <code>max_speed</code>” can be checked, “be reasonably safe” cannot). The interface (topic names, message types, parameter names and defaults) is part of the requirements, because others wire to it. Then each requirement maps to at least one test, written down as a table in the README. That table is called <strong>traceability</strong>: a reviewer can go from any requirement to the tests that check it, and from any test to the reason it exists. Safety standards such as ISO 26262 for cars make this mandatory; in a small project its use is plainer: you find out yourself which requirement nobody checks yet.</p>
+<h3 lang="zh-CN">2. 把规则从 ROS 里拿出来</h3><h3 lang="en">2. Take the rule out of ROS</h3>
+<p lang="zh-CN">限速规则是一个纯函数：输入请求的速度、最近障碍物的距离和三个限值，输出允许的速度。把它写进一个<strong>不包含任何 ROS 头文件</strong>的小库（<code>speed_limit.hpp/.cpp</code>），节点只负责收消息、调函数、发消息。这样规则可以用 gtest 在一毫秒内测完几十种情况，不需要启动任何节点；节点本身变得很薄，集成测试只需要验证「接线对了」。这是 ROS 2 软件包里最常见、也是面试最常问的结构。</p>
+<p lang="en">The speed rule is a pure function: in go the requested speed, the distance to the nearest obstacle and three limits; out comes the allowed speed. Put it in a small library that <strong>includes no ROS header</strong> (<code>speed_limit.hpp/.cpp</code>) and let the node only receive messages, call the function and publish. The rule can then be tested with gtest across dozens of cases in a millisecond, without starting any node; the node itself becomes thin, and the integration test only has to show that the wiring is right. This is the most common structure in ROS 2 packages, and the one interviews ask about most.</p>
+<h3 lang="zh-CN">3. 两层测试，以及测试之间的隔离</h3><h3 lang="en">3. Two layers of tests, and isolation between them</h3>
+<p lang="zh-CN"><strong>单元测试</strong>（<code>ament_add_gtest</code>）直接调用规则函数，快，失败时精确到一行。<strong>集成测试</strong>（<code>launch_testing</code>）真的启动节点，测试代码作为另一个节点发 <code>scan</code> 和 <code>cmd_vel_in</code>，读 <code>cmd_vel</code>，再通过参数服务改参数，从外面检查行为。<code>colcon test</code> 两层都跑，结果写进 <code>build/&lt;pkg&gt;/test_results/</code>，由 <code>colcon test-result</code> 汇总。</p>
+<p lang="en"><strong>Unit tests</strong> (<code>ament_add_gtest</code>) call the rule functions directly: fast, and a failure points at one line. <strong>Integration tests</strong> (<code>launch_testing</code>) really start the node; the test code, as another node, publishes <code>scan</code> and <code>cmd_vel_in</code>, reads <code>cmd_vel</code> and changes parameters through the parameter service, checking the behaviour from outside. <code>colcon test</code> runs both layers and writes the results under <code>build/&lt;pkg&gt;/test_results/</code>, which <code>colcon test-result</code> sums up.</p>
+<p lang="zh-CN">集成测试有一个只在真实机器上出现的坑：DDS 会自动发现同一个域（<code>ROS_DOMAIN_ID</code>）里的所有节点。如果你之前手动起的 <code>speed_guard</code> 还在后台跑，测试就会同时收到两个节点的输出、把参数请求发给错的那个。Phase 7 讲过的办法是用 <code>ament_cmake_ros</code> 的 <code>run_test_isolated.py</code> 作为测试的启动器，它给每个测试分配一个独占的域号。第 8 步会真的撞上这个坑。</p>
+<p lang="en">Integration tests have a trap that only shows on a real machine: DDS discovers every node in the same domain (<code>ROS_DOMAIN_ID</code>) by itself. If a <code>speed_guard</code> you started by hand is still running in the background, the test receives output from both nodes and sends its parameter request to the wrong one. The remedy from Phase 7 is to use <code>run_test_isolated.py</code> from <code>ament_cmake_ros</code> as the test runner; it gives each test a domain of its own. Step 8 runs into this trap for real.</p>
+<h3 lang="zh-CN">4. 失效安全，以及拒绝坏参数</h3><h3 lang="en">4. Fail safe, and refusing bad parameters</h3>
+<p lang="zh-CN">这个节点保护的是物理世界，所以「不确定时怎么办」必须明确写成需求。激光雷达掉线、驱动崩溃、网络卡住时，节点手里最后一帧数据会越来越旧；R5 规定超过 <code>scan_timeout</code> 就发零速度。默认往安全的方向倒，这叫<strong>失效安全</strong>（fail safe）。</p>
+<p lang="en">This node protects the physical world, so “what to do when unsure” has to be written down as a requirement. When the scanner drops out, its driver crashes or the network stalls, the last scan the node holds gets older and older; R5 says that past <code>scan_timeout</code> it sends zero velocity. Falling towards the safe side by default is called <strong>fail safe</strong>.</p>
+<p lang="zh-CN">参数同理。ROS 2 允许任何人在运行时 <code>ros2 param set</code>；Phase 1 讲过的 <code>add_on_set_parameters_callback</code> 让节点在新值生效之前检查它，返回 <code>successful = false</code> 和原因就能拒绝。关键是检查和生效用同一个函数：先算出「改完之后的整组限值」，检查通过才替换。</p>
+<p lang="en">Parameters are the same. ROS 2 lets anyone <code>ros2 param set</code> at run time; <code>add_on_set_parameters_callback</code>, from Phase 1, lets the node check a new value before it takes effect, and returning <code>successful = false</code> with a reason refuses it. The key is to check and apply with the same function: first work out the whole set of limits as it would be after the change, and replace only if that passes.</p>
+<h3 lang="zh-CN">5. 可复现的交付：镜像和 CI</h3><h3 lang="en">5. Reproducible delivery: an image and CI</h3>
+<p lang="zh-CN">你的开发容器装过太多东西，一个漏写在 <code>package.xml</code> 里的依赖在本机永远不会暴露。两样东西解决它。<strong>多阶段 Dockerfile</strong>：第一阶段在 <code>ros:jazzy-ros-base</code> 里编译，第二阶段从同样干净的基础镜像开始，只拷进 <code>install/</code>，得到一个谁都能 <code>docker run</code> 的镜像。<strong>CI</strong>：每次 push，GitHub Actions 在一台全新的 Ubuntu 24.04 上装 ROS、按 <code>package.xml</code> 用 <code>rosdep</code> 装依赖、构建、跑全部测试。CI 绿了，才说明「在别人的机器上也能用」。</p>
+<p lang="en">Your development container has had too much installed into it, and a dependency missing from <code>package.xml</code> will never show up there. Two things fix that. A <strong>multi-stage Dockerfile</strong>: the first stage compiles in <code>ros:jazzy-ros-base</code>, the second starts from the same clean base image and copies in only <code>install/</code>, giving an image anyone can <code>docker run</code>. <strong>CI</strong>: on every push, GitHub Actions installs ROS on a brand-new Ubuntu 24.04, installs the dependencies from <code>package.xml</code> with <code>rosdep</code>, builds, and runs every test. A green CI is what shows that it works on someone else’s machine too.</p>
+
+  <h2 id="diagram" lang="zh-CN">动画图解</h2><h2 id="diagram-en" lang="en">Animated diagram</h2>
+<h3 lang="zh-CN">speed_guard 的数据流，以及两层测试各自盯着哪里</h3><h3 lang="en">The data flow of speed_guard, and where each test layer looks</h3>
+<div class="diagram">
+    <svg data-diagram viewBox="0 0 900 330" data-interval="2600"
+         data-captions='["整个软件包一张图：两路输入、一个节点、一路输出，加上两层测试。点「播放」逐步点亮。",
+           "第 1 步，输入：scan 来自激光雷达驱动，用 SensorDataQoS 订阅；cmd_vel_in 来自遥控或规划器，是机器人本来要执行的速度。",
+           "第 2 步，节点：speed_guard 收到 scan 就算出正前方扇区里最近的有效距离并记下时间；收到 cmd_vel_in 就调用 limit_forward。规则在一个不含 ROS 的小库里。",
+           "第 3 步，输出：发布限速后的 cmd_vel。转向原样通过；scan 超过 scan_timeout 没更新时，发全零指令。",
+           "第 4 步，单元测试：gtest 直接调用 nearest_ahead、limit_forward 和 check_limits，不启动任何节点，7 个测试不到一毫秒。",
+           "第 5 步，集成测试：launch_testing 真的启动节点，在一个独占的 ROS 域里发 scan 和 cmd_vel_in、读 cmd_vel、调用参数服务，从外面检查 R2、R3、R5、R6。"]'
+         data-captions-en='["The whole package in one picture: two inputs, one node, one output, and two layers of tests. Press Play to light them one by one.",
+           "Step 1, inputs: scan comes from the laser driver and is subscribed with SensorDataQoS; cmd_vel_in comes from teleoperation or a planner and is the velocity the robot would otherwise execute.",
+           "Step 2, the node: on each scan, speed_guard works out the nearest valid range in the sector straight ahead and notes the time; on each cmd_vel_in it calls limit_forward. The rule lives in a small library with no ROS in it.",
+           "Step 3, output: the limited cmd_vel is published. Turning passes through unchanged; if scan has not been updated for scan_timeout, an all-zero command goes out.",
+           "Step 4, unit tests: gtest calls nearest_ahead, limit_forward and check_limits directly, starts no node, and runs 7 tests in under a millisecond.",
+           "Step 5, integration tests: launch_testing really starts the node and, in a ROS domain of its own, publishes scan and cmd_vel_in, reads cmd_vel and calls the parameter service, checking R2, R3, R5 and R6 from outside."]'>
+      <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--ink-3)"/></marker></defs>
+      <text x="20" y="26" class="small" lang="zh-CN">话题 → 节点 → 话题，下方是测试</text><text x="20" y="26" class="small" lang="en">topics → node → topic, tests below</text>
+      <g data-step="1"><rect class="box" x="20" y="55" width="200" height="52"/><text x="32" y="78" class="mono">scan</text><text x="32" y="97" class="small">sensor_msgs/LaserScan</text>
+        <rect class="box" x="20" y="135" width="200" height="52"/><text x="32" y="158" class="mono">cmd_vel_in</text><text x="32" y="177" class="small">geometry_msgs/Twist</text>
+        <path class="arrow" d="M220 81 L290 100"/><path class="arrow" d="M220 161 L290 150"/></g>
+      <g data-step="2"><rect class="box" x="290" y="45" width="300" height="160"/><text x="305" y="70" class="mono">speed_guard</text>
+        <text x="305" y="90" class="small" lang="zh-CN">参数 · 回调 · 超时</text><text x="305" y="90" class="small" lang="en">params · callbacks · timeout</text>
+        <rect class="box" x="310" y="105" width="260" height="80"/><text x="322" y="128" class="mono">speed_limit</text>
+        <text x="322" y="148" class="small">nearest_ahead()</text><text x="322" y="167" class="small">limit_forward()</text>
+        <text x="460" y="128" class="small" lang="zh-CN">不含 ROS</text><text x="460" y="128" class="small" lang="en">no ROS</text></g>
+      <g data-step="3"><path class="arrow" d="M590 125 L660 125"/><rect class="box" x="660" y="99" width="220" height="52"/><text x="672" y="122" class="mono">cmd_vel</text><text x="672" y="141" class="small">geometry_msgs/Twist</text></g>
+      <g data-step="4"><rect class="box" x="310" y="255" width="260" height="55"/><text x="322" y="278" class="mono">gtest × 7</text>
+        <text x="322" y="298" class="small" lang="zh-CN">直接调用规则函数</text><text x="322" y="298" class="small" lang="en">calls the rule directly</text><path class="arrow" d="M440 255 L440 185"/></g>
+      <g data-step="5"><rect class="box" x="610" y="215" width="270" height="95"/><text x="622" y="238" class="mono">launch_testing × 5</text>
+        <text x="622" y="258" class="small" lang="zh-CN">发 scan、cmd_vel_in</text><text x="622" y="258" class="small" lang="en">publishes scan, cmd_vel_in</text>
+        <text x="622" y="277" class="small" lang="zh-CN">读 cmd_vel、改参数</text><text x="622" y="277" class="small" lang="en">reads cmd_vel, sets params</text>
+        <text x="622" y="296" class="small" lang="zh-CN">独占的 ROS 域</text><text x="622" y="296" class="small" lang="en">its own ROS domain</text>
+        <path class="arrow" d="M745 215 L745 151"/></g>
+    </svg>
+  </div>
+
+  <h2 id="warmup" lang="zh-CN">热身</h2><h2 id="warmup-en" lang="en">Warm-up</h2>
+<p lang="zh-CN">热身做两件事：把软件包的骨架放在 Mac 和容器都看得见的地方，并让 git 从第一天就管着它。</p>
+<p lang="en">The warm-up does two things: put the package skeleton where both the Mac and the container can see it, and have git track it from day one.</p>
+<div class="note" lang="zh-CN">本页的输出来自 2026-12-07 的实际运行：一台 Linux x86_64 云端机器上的 <code>ros:jazzy-ros-base</code> 容器（Ubuntu 24.04.5，rclcpp 28.1.23，g++ 13.3.0），工作区在 <code>/ws</code>；你的实验容器里工作区是 <code>/root/ws</code>，路径会不同。同一个软件包当天也在 GitHub 的 x86 和 arm64 Linux 机器上构建、测试和打包过（<code>ros2 practical</code> 工作流）；Mac 上 Docker 跑的就是 arm64 Linux。时间戳、进程号在你那里会不同；删掉的行用 <code>...</code> 表示。</div>
+<div class="note" lang="en">The output on this page comes from actual runs on 2026-12-07: a <code>ros:jazzy-ros-base</code> container (Ubuntu 24.04.5, rclcpp 28.1.23, g++ 13.3.0) on a Linux x86_64 cloud machine, with the workspace at <code>/ws</code>; in your lab container the workspace is <code>/root/ws</code>, so paths will differ. The same package was built, tested and packaged that day on GitHub’s x86 and arm64 Linux machines (the <code>ros2 practical</code> workflow); Docker on the Mac runs arm64 Linux. Timestamps and process IDs will differ for you; removed lines are shown as <code>...</code>.</div>
+<div class="lab">
+<h3 lang="zh-CN">热身 · 建骨架，交给 git</h3><h3 lang="en">Warm-up · Create the skeleton and hand it to git</h3>
+<ol>
+<li><span lang="zh-CN">进实验容器。源码放在 <code>/share</code> 下面，它对应 Mac 上的 <code>~/ros2-lab/share</code>，这样 Mac 上的 git 和 Docker 也能用同一份文件：</span><span lang="en">Enter the lab container. The sources go under <code>/share</code>, which is <code>~/ros2-lab/share</code> on the Mac, so that git and Docker on the Mac work on the same files:</span>
+<pre data-lang="sh">cd ~/ros2-lab &amp;&amp; docker compose exec ros bash      # on the Mac
+cd /share
+ros2 pkg create --build-type ament_cmake --license Apache-2.0 \
+  --dependencies rclcpp geometry_msgs sensor_msgs -- lg_speed_guard</pre>
+<pre data-lang="text">going to create a new package
+package name: lg_speed_guard
+destination directory: /tmp/pc/src
+package format: 3
+version: 0.0.0
+description: TODO: Package description
+maintainer: ['root &lt;root@todo.todo&gt;']
+licenses: ['Apache-2.0']
+build type: ament_cmake
+dependencies: ['rclcpp', 'geometry_msgs', 'sensor_msgs']
+creating folder ./lg_speed_guard
+creating ./lg_speed_guard/package.xml
+creating source and include folder
+creating folder ./lg_speed_guard/src
+creating folder ./lg_speed_guard/include/lg_speed_guard
+creating ./lg_speed_guard/CMakeLists.txt</pre>
+<span lang="zh-CN">读一下输出：<code>maintainer</code> 是占位的 <code>root &lt;root@todo.todo&gt;</code>，<code>description</code> 是 TODO，这两样交付前都要改（第 5 步）。<code>--dependencies</code> 已经替你写进了 <code>package.xml</code> 和 <code>CMakeLists.txt</code>。</span><span lang="en">Read the output: <code>maintainer</code> is the placeholder <code>root &lt;root@todo.todo&gt;</code> and <code>description</code> is a TODO; both must be fixed before handing over (Step 5). <code>--dependencies</code> has already written them into <code>package.xml</code> and <code>CMakeLists.txt</code> for you.</span></li>
+<li><span lang="zh-CN">让工作区看见它。colcon 会跟随符号链接找软件包：</span><span lang="en">Let the workspace see it. colcon follows symbolic links when it looks for packages:</span>
+<pre data-lang="sh">ln -s /share/lg_speed_guard /root/ws/src/lg_speed_guard
+cd /root/ws &amp;&amp; colcon list</pre>
+<pre data-lang="text">lg_speed_guard	src/lg_speed_guard	(ros.ament_cmake)</pre>
+</li>
+<li><span lang="zh-CN">在 Mac 上另开一个终端，把骨架交给 git。之后每完成一步就提交一次，提交历史本身就是交付物的一部分：</span><span lang="en">In another terminal on the Mac, hand the skeleton to git. Commit after every step from now on; the history is part of the deliverable:</span>
+<pre data-lang="sh">cd ~/ros2-lab/share/lg_speed_guard
+printf 'build\ninstall\nlog\n' &gt; .gitignore
+git init -q &amp;&amp; git add . &amp;&amp; git commit -q -m "lg_speed_guard: package skeleton from ros2 pkg create"</pre>
+</li>
+</ol>
+</div>
+
+  <h2 id="assignment" lang="zh-CN">正式任务</h2><h2 id="assignment-en" lang="en">The assignment</h2>
+<p lang="zh-CN">任务分五部分，按顺序做，每部分结束时提交一次。每部分先说要做到什么、怎么算做完；卡住时一层一层展开提示。每部分最后有一节「分步详解」，把完整过程一步一步写出来：每一步为什么做、敲什么命令或写什么代码、实际看到了什么、怎么确认做对了、容易在哪里出错。建议先只看提示自己做，做完或者实在卡住再展开对照。</p>
+<p lang="en">The task has five parts. Do them in order and commit at the end of each. Every part first says what to achieve and how you know it is done; open the hints one level at a time when you are stuck. Every part ends with a “Step-by-step walkthrough” that writes out the whole process: why each step, the command typed or the code written, what was actually seen, how to confirm it went right, and where it is easy to go wrong. Try with the hints alone first, and open the walkthrough when you are done or truly stuck.</p>
+<p lang="zh-CN">以下命令默认在实验容器里、工作区目录 <code>/root/ws</code> 下执行，并且已经 <code>source /opt/ros/jazzy/setup.bash</code>（实验容器的 <code>.bashrc</code> 会自动做）。每次重新构建之后，新开的终端要再 <code>source install/setup.bash</code>。</p>
+<p lang="en">Unless stated otherwise, commands run in the lab container in the workspace <code>/root/ws</code>, with <code>/opt/ros/jazzy/setup.bash</code> already sourced (the lab container’s <code>.bashrc</code> does it). After each rebuild, a new terminal needs <code>source install/setup.bash</code> again.</p>
+<h3 lang="zh-CN">A · 规则和单元测试</h3><h3 lang="en">A · The rule and its unit tests</h3>
+<p lang="zh-CN"><strong>要做到</strong>：一个不含 ROS 的小库，提供 <code>check_limits</code>、<code>nearest_ahead</code>、<code>limit_forward</code> 三个函数；至少 7 个 gtest 覆盖 R1–R4 和 R6 的检查部分；故意改坏公式时测试变红。</p>
+<p lang="en"><strong>Goal</strong>: a small library with no ROS in it that provides three functions, <code>check_limits</code>, <code>nearest_ahead</code> and <code>limit_forward</code>; at least 7 gtests covering R1–R4 and the checking half of R6; a test goes red when the formula is broken on purpose.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：从哪里开始</span><span lang="en">Hint 1: where to start</span></summary>
+<p lang="zh-CN">先写头文件，只写声明和注释，把每个参数的单位（米、米每秒、弧度）写在注释里。函数签名里不要出现任何 ROS 类型：<code>nearest_ahead</code> 接收 <code>std::vector&lt;float&gt;</code> 和几个 <code>double</code>，而不是 <code>LaserScan</code>。</p>
+<p lang="en">Write the header first, declarations and comments only, with the unit of every parameter (metres, metres per second, radians) in a comment. No ROS type may appear in the signatures: <code>nearest_ahead</code> takes a <code>std::vector&lt;float&gt;</code> and a few <code>double</code>s, not a <code>LaserScan</code>.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：测什么</span><span lang="en">Hint 2: what to test</span></summary>
+<p lang="zh-CN">测试挑边界：恰好等于 <code>stop_distance</code>、恰好等于 <code>slow_distance</code>、两者正中间（0.65 m 时上限应是 0.25 m/s）、请求超过 <code>max_speed</code>、倒车、没有障碍物（<code>inf</code>）、扇区外的近障碍、NaN、低于 <code>range_min</code> 的读数。</p>
+<p lang="en">Test at the edges: exactly <code>stop_distance</code>, exactly <code>slow_distance</code>, halfway between (at 0.65 m the cap should be 0.25 m/s), a request above <code>max_speed</code>, reversing, no obstacle at all (<code>inf</code>), a close obstacle outside the sector, NaN, a reading below <code>range_min</code>.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：怎么接进构建</span><span lang="en">Hint 3: how to wire it into the build</span></summary>
+<p lang="zh-CN">CMake 里先 <code>add_library(speed_limit src/speed_limit.cpp)</code>，再在 <code>if(BUILD_TESTING)</code> 里 <code>find_package(ament_cmake_gtest REQUIRED)</code>、<code>ament_add_gtest(test_speed_limit test/test_speed_limit.cpp)</code>、<code>target_link_libraries(test_speed_limit speed_limit)</code>；<code>package.xml</code> 加 <code>&lt;test_depend&gt;ament_cmake_gtest&lt;/test_depend&gt;</code>。</p>
+<p lang="en">In CMake, first <code>add_library(speed_limit src/speed_limit.cpp)</code>, then inside <code>if(BUILD_TESTING)</code>: <code>find_package(ament_cmake_gtest REQUIRED)</code>, <code>ament_add_gtest(test_speed_limit test/test_speed_limit.cpp)</code> and <code>target_link_libraries(test_speed_limit speed_limit)</code>; add <code>&lt;test_depend&gt;ament_cmake_gtest&lt;/test_depend&gt;</code> to <code>package.xml</code>.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：A 部分</span><span lang="en">Step-by-step walkthrough: Part A</span></summary>
+<h4 lang="zh-CN">第 1 步 · 先写接口：头文件</h4><h4 lang="en">Step 1 · The interface first: the header</h4>
+<p lang="zh-CN"><strong>为什么</strong>：头文件就是规则的合同。先把它写出来，单位、边界和「没有障碍物时返回什么」都要落在注释里；写测试和写节点的时候都照着它来。</p>
+<p lang="en"><strong>Why</strong>: The header is the rule’s contract. Write it first, with units, edges and “what comes back when there is no obstacle” in the comments; both the tests and the node follow it.</p>
+<pre data-lang="cpp" data-file="lg_speed_guard/include/lg_speed_guard/speed_limit.hpp">// The speed rule of lg_speed_guard, kept free of ROS so it can be tested alone.
+#pragma once
+
+#include &lt;vector&gt;
+
+namespace lg_speed_guard
+{
+
+struct Limits
+{
+  double stop_distance;   // metres: at or below this, forward speed is 0
+  double slow_distance;   // metres: at or above this, no extra limit
+  double max_speed;       // m/s: the forward speed never exceeds this
+};
+
+// Returns an error message if the limits make no sense, or an empty string.
+const char * check_limits(const Limits &amp; l);
+
+// Nearest valid range within +/- half_fov radians of straight ahead.
+// Ranges outside [range_min, range_max], NaN and inf are ignored.
+// Returns +inf when nothing valid is ahead.
+double nearest_ahead(
+  const std::vector&lt;float&gt; &amp; ranges, double angle_min, double angle_increment,
+  double range_min, double range_max, double half_fov);
+
+// The forward speed to send, given the requested one and the nearest obstacle.
+// Reversing (a negative request) is passed through, clamped to max_speed.
+double limit_forward(double requested, double nearest, const Limits &amp; l);
+
+}  // namespace lg_speed_guard</pre>
+<p lang="zh-CN">三个设计决定值得在面试里讲：<code>nearest_ahead</code> 在没有有效读数时返回 <code>+inf</code>，而不是 0 或者 -1，因为「什么都没看见」和「障碍物贴脸」必须能区分；<code>check_limits</code> 返回原因字符串而不是 <code>bool</code>，因为参数回调要把原因告诉调用者；倒车不受距离限制（前方激光看不到后方），但仍然受 <code>max_speed</code> 限制。</p>
+<p lang="en">Three design decisions are worth telling an interviewer: <code>nearest_ahead</code> returns <code>+inf</code> when no reading is valid, not 0 or -1, because “saw nothing” and “obstacle at the bumper” must be told apart; <code>check_limits</code> returns a reason string instead of a <code>bool</code>, because the parameter callback has to give the caller a reason; reversing is not limited by distance (a forward laser cannot see behind), but it is still limited by <code>max_speed</code>.</p>
+<p lang="zh-CN"><strong>怎么确认</strong>：头文件里没有任何 <code>#include</code> 指向 ROS（只有 <code>&lt;vector&gt;</code>）。</p>
+<p lang="en"><strong>How you know</strong>: The header includes nothing from ROS (only <code>&lt;vector&gt;</code>).</p>
+<h4 lang="zh-CN">第 2 步 · 实现规则</h4><h4 lang="en">Step 2 · Implement the rule</h4>
+<p lang="zh-CN"><strong>为什么</strong>：实现要短到一眼能看出它满足 R1–R4。注意比较的写法：<code>!(l.stop_distance &gt;= 0.0)</code> 而不是 <code>l.stop_distance &lt; 0.0</code>，这样 NaN 也会被拒绝。</p>
+<p lang="en"><strong>Why</strong>: The implementation should be short enough that R1–R4 can be seen at a glance. Note how comparisons are written: <code>!(l.stop_distance &gt;= 0.0)</code> rather than <code>l.stop_distance &lt; 0.0</code>, so that NaN is rejected too.</p>
+<pre data-lang="cpp" data-file="lg_speed_guard/src/speed_limit.cpp">#include "lg_speed_guard/speed_limit.hpp"
+
+#include &lt;algorithm&gt;
+#include &lt;cmath&gt;
+#include &lt;limits&gt;
+
+namespace lg_speed_guard
+{
+
+const char * check_limits(const Limits &amp; l)
+{
+  if (!(l.stop_distance &gt;= 0.0)) {return "stop_distance must be &gt;= 0";}
+  if (!(l.slow_distance &gt; l.stop_distance)) {return "slow_distance must be &gt; stop_distance";}
+  if (!(l.max_speed &gt; 0.0)) {return "max_speed must be &gt; 0";}
+  return "";
+}
+
+double nearest_ahead(
+  const std::vector&lt;float&gt; &amp; ranges, double angle_min, double angle_increment,
+  double range_min, double range_max, double half_fov)
+{
+  double nearest = std::numeric_limits&lt;double&gt;::infinity();
+  for (std::size_t i = 0; i &lt; ranges.size(); ++i) {
+    const double angle = angle_min + static_cast&lt;double&gt;(i) * angle_increment;
+    if (std::fabs(angle) &gt; half_fov) {continue;}
+    const double r = ranges[i];
+    if (!std::isfinite(r) || r &lt; range_min || r &gt; range_max) {continue;}
+    nearest = std::min(nearest, r);
+  }
+  return nearest;
+}
+
+double limit_forward(double requested, double nearest, const Limits &amp; l)
+{
+  const double clamped = std::clamp(requested, -l.max_speed, l.max_speed);
+  if (clamped &lt;= 0.0) {return clamped;}           // standing still or reversing
+  if (nearest &lt;= l.stop_distance) {return 0.0;}
+  if (nearest &gt;= l.slow_distance) {return clamped;}
+  // Linear ramp between the two distances.
+  const double scale = (nearest - l.stop_distance) / (l.slow_distance - l.stop_distance);
+  return std::min(clamped, l.max_speed * scale);
+}
+
+}  // namespace lg_speed_guard</pre>
+<p lang="zh-CN"><strong>常见错误</strong>：把扇区判断写成 <code>angle &gt; -half_fov &amp;&amp; angle &lt; half_fov</code> 再加上忘了 <code>std::isfinite</code>，NaN 读数会进入 <code>std::min</code>。<code>std::min(x, NaN)</code> 的结果取决于参数顺序，这种 bug 只在某些激光雷达上出现。</p>
+<p lang="en"><strong>Common mistake</strong>: Writing the sector test as <code>angle &gt; -half_fov &amp;&amp; angle &lt; half_fov</code> and forgetting <code>std::isfinite</code> lets NaN readings into <code>std::min</code>. The result of <code>std::min(x, NaN)</code> depends on the argument order, and that kind of bug only shows up on some scanners.</p>
+<h4 lang="zh-CN">第 3 步 · 写单元测试，接进 CMake，跑起来</h4><h4 lang="en">Step 3 · Write the unit tests, wire them into CMake, run them</h4>
+<p lang="zh-CN"><strong>为什么</strong>：单元测试是需求表的第一层证据。每个测试名字直接说它检查哪条需求的哪一面，README 的表格就能直接引用。</p>
+<p lang="en"><strong>Why</strong>: Unit tests are the first layer of evidence for the requirements table. Each test name says which side of which requirement it checks, so the README table can quote it directly.</p>
+<pre data-lang="cpp" data-file="lg_speed_guard/test/test_speed_limit.cpp">#include &lt;gtest/gtest.h&gt;
+
+#include &lt;cmath&gt;
+#include &lt;limits&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "lg_speed_guard/speed_limit.hpp"
+
+using lg_speed_guard::check_limits;
+using lg_speed_guard::Limits;
+using lg_speed_guard::limit_forward;
+using lg_speed_guard::nearest_ahead;
+
+namespace
+{
+const Limits kLimits{0.3, 1.0, 0.5};
+const double kInf = std::numeric_limits&lt;double&gt;::infinity();
+}
+
+TEST(LimitForward, FreeRoadKeepsTheRequest) {
+  EXPECT_DOUBLE_EQ(limit_forward(0.4, kInf, kLimits), 0.4);
+  EXPECT_DOUBLE_EQ(limit_forward(0.4, 1.0, kLimits), 0.4);
+}
+
+TEST(LimitForward, NeverAboveMaxSpeed) {
+  EXPECT_DOUBLE_EQ(limit_forward(2.0, kInf, kLimits), 0.5);
+}
+
+TEST(LimitForward, StopsAtOrInsideStopDistance) {
+  EXPECT_DOUBLE_EQ(limit_forward(0.4, 0.3, kLimits), 0.0);
+  EXPECT_DOUBLE_EQ(limit_forward(0.4, 0.1, kLimits), 0.0);
+}
+
+TEST(LimitForward, RampsLinearlyInBetween) {
+  // Halfway between 0.3 and 1.0 the cap is half of max_speed.
+  EXPECT_NEAR(limit_forward(0.5, 0.65, kLimits), 0.25, 1e-9);
+  // A request below the cap is kept.
+  EXPECT_NEAR(limit_forward(0.1, 0.65, kLimits), 0.1, 1e-9);
+}
+
+TEST(LimitForward, ReversingIsAllowedButClamped) {
+  EXPECT_DOUBLE_EQ(limit_forward(-0.2, 0.1, kLimits), -0.2);
+  EXPECT_DOUBLE_EQ(limit_forward(-3.0, 0.1, kLimits), -0.5);
+}
+
+TEST(NearestAhead, IgnoresInvalidAndSideReturns) {
+  // Five beams at -90, -45, 0, 45, 90 degrees.
+  const double inc = M_PI / 4.0;
+  std::vector&lt;float&gt; r{0.2f, 5.0f, std::nanf(""), 0.05f, 0.4f};
+  // Only -30..30 degrees counts: the 0-degree beam is NaN, so nothing valid.
+  EXPECT_TRUE(std::isinf(nearest_ahead(r, -M_PI / 2, inc, 0.1, 10.0, M_PI / 6)));
+  // Widen to +/-50 degrees: -45 (5.0) and 45 (0.05, below range_min) remain; 5.0 wins.
+  EXPECT_DOUBLE_EQ(nearest_ahead(r, -M_PI / 2, inc, 0.1, 10.0, 50.0 * M_PI / 180.0), 5.0);
+}
+
+TEST(CheckLimits, RejectsNonsense) {
+  EXPECT_STREQ(check_limits(kLimits), "");
+  EXPECT_STRNE(check_limits(Limits{1.0, 0.5, 0.5}), "");
+  EXPECT_STRNE(check_limits(Limits{0.3, 1.0, 0.0}), "");
+}</pre>
+<p lang="zh-CN">CMake 和 <code>package.xml</code> 的完整内容在 B 部分给出；这一步只需要 <code>add_library(speed_limit ...)</code>、<code>target_include_directories</code> 和 <code>if(BUILD_TESTING)</code> 里的 gtest 三行。构建并直接运行测试程序：</p>
+<p lang="en">The full CMake and <code>package.xml</code> are shown in Part B; this step needs only <code>add_library(speed_limit ...)</code>, <code>target_include_directories</code> and the three gtest lines inside <code>if(BUILD_TESTING)</code>. Build, then run the test program directly:</p>
+<pre data-lang="sh">colcon build --packages-select lg_speed_guard
+./build/lg_speed_guard/test_speed_limit</pre>
+<pre data-lang="text">Starting &gt;&gt;&gt; lg_speed_guard
+Finished &lt;&lt;&lt; lg_speed_guard [8.53s]
+
+Summary: 1 package finished [8.61s]
+Running main() from /opt/ros/jazzy/src/gtest_vendor/src/gtest_main.cc
+[==========] Running 7 tests from 3 test suites.
+[----------] Global test environment set-up.
+[----------] 5 tests from LimitForward
+[ RUN      ] LimitForward.FreeRoadKeepsTheRequest
+[       OK ] LimitForward.FreeRoadKeepsTheRequest (0 ms)
+[ RUN      ] LimitForward.NeverAboveMaxSpeed
+[       OK ] LimitForward.NeverAboveMaxSpeed (0 ms)
+[ RUN      ] LimitForward.StopsAtOrInsideStopDistance
+[       OK ] LimitForward.StopsAtOrInsideStopDistance (0 ms)
+[ RUN      ] LimitForward.RampsLinearlyInBetween
+[       OK ] LimitForward.RampsLinearlyInBetween (0 ms)
+[ RUN      ] LimitForward.ReversingIsAllowedButClamped
+[       OK ] LimitForward.ReversingIsAllowedButClamped (0 ms)
+[----------] 5 tests from LimitForward (0 ms total)
+
+[----------] 1 test from NearestAhead
+[ RUN      ] NearestAhead.IgnoresInvalidAndSideReturns
+[       OK ] NearestAhead.IgnoresInvalidAndSideReturns (0 ms)
+[----------] 1 test from NearestAhead (0 ms total)
+
+[----------] 1 test from CheckLimits
+[ RUN      ] CheckLimits.RejectsNonsense
+[       OK ] CheckLimits.RejectsNonsense (0 ms)
+[----------] 1 test from CheckLimits (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 7 tests from 3 test suites ran. (0 ms total)
+[  PASSED  ] 7 tests.</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：<code>[  PASSED  ] 7 tests.</code>，并且 <code>colcon build</code> 没有任何 <code>warning:</code>。直接运行测试程序比 <code>colcon test</code> 快得多，改规则时用它。</p>
+<p lang="en"><strong>How you know</strong>: <code>[  PASSED  ] 7 tests.</code>, and <code>colcon build</code> printed no <code>warning:</code>. Running the test program directly is much faster than <code>colcon test</code>; use it while changing the rule.</p>
+<h4 lang="zh-CN">第 4 步 · 证明测试真的在检查：故意改坏</h4><h4 lang="en">Step 4 · Prove the tests really check: break it on purpose</h4>
+<p lang="zh-CN"><strong>为什么</strong>：一组从来没红过的测试，你不知道它能不能变红。最简单的「变异测试」：手动改坏一处，确认至少一个测试失败，再改回来。验收标准第 4 条要这份输出。</p>
+<p lang="en"><strong>Why</strong>: A test suite that has never gone red may be unable to. The simplest “mutation test”: break one thing by hand, confirm that at least one test fails, then undo it. Acceptance criterion 4 asks for this output.</p>
+<pre data-lang="sh">sed -i 's|(nearest - l.stop_distance) / (l.slow_distance - l.stop_distance)|nearest / l.slow_distance|' \
+  src/lg_speed_guard/src/speed_limit.cpp
+colcon build --packages-select lg_speed_guard &amp;&amp; ./build/lg_speed_guard/test_speed_limit --gtest_brief=1</pre>
+<pre data-lang="diff">@@ -37,7 +37,7 @@ double limit_forward(double requested, double nearest, const Limits &amp; l)
+   if (nearest &lt;= l.stop_distance) {return 0.0;}
+   if (nearest &gt;= l.slow_distance) {return clamped;}
+   // Linear ramp between the two distances.
+-  const double scale = (nearest - l.stop_distance) / (l.slow_distance - l.stop_distance);
++  const double scale = nearest / l.slow_distance;
+   return std::min(clamped, l.max_speed * scale);
+ }
+ </pre>
+<pre data-lang="text">Running main() from /opt/ros/jazzy/src/gtest_vendor/src/gtest_main.cc
+/ws/src/lg_speed_guard/test/test_speed_limit.cpp:37: Failure
+The difference between limit_forward(0.5, 0.65, kLimits) and 0.25 is 0.075000000000000011, which exceeds 1e-9, where
+limit_forward(0.5, 0.65, kLimits) evaluates to 0.32500000000000001,
+0.25 evaluates to 0.25, and
+1e-9 evaluates to 1.0000000000000001e-09.
+
+[  FAILED  ] LimitForward.RampsLinearlyInBetween (0 ms)
+[==========] 7 tests from 3 test suites ran. (0 ms total)
+[  PASSED  ] 6 tests.</pre>
+<p lang="zh-CN">读失败信息：第 37 行期望 0.25，得到 0.325。改坏的公式在 0.65 m 处算出 0.65 / 1.0 = 0.65 倍上限，也就是 0.325 m/s，比正确值快了 30%。另外六个测试照样通过，说明只有「两者之间」这一段被这个变异影响，测试的分工是对的。</p>
+<p lang="en">Read the failure: line 37 expected 0.25 and got 0.325. The broken formula gives 0.65 / 1.0 = 0.65 of the cap at 0.65 m, that is 0.325 m/s, 30% faster than it should be. The other six tests still pass, showing that only the in-between stretch is affected by this mutation, so the tests divide the work correctly.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：只改坏不改回来就提交。改回之后再跑一次，看到 <code>[  PASSED  ] 7 tests.</code> 才提交（这一步的提交里不应该有变异）。</p>
+<p lang="en"><strong>Common mistake</strong>: Committing with the mutation still in. Undo it, run again, see <code>[  PASSED  ] 7 tests.</code>, and only then commit (the commit for this step should contain no mutation).</p>
+<pre data-lang="sh">git add . &amp;&amp; git commit -m "speed_limit: the speed rule without ROS, with 7 unit tests"    # on the Mac</pre>
+</details>
+<h3 lang="zh-CN">B · 节点：参数、订阅、发布、失效安全</h3><h3 lang="en">B · The node: parameters, subscriptions, publishing, fail safe</h3>
+<p lang="zh-CN"><strong>要做到</strong>：节点 <code>speed_guard</code> 按「任务」一节的接口工作；手动发消息能看到限速、停车和失效安全；<code>ros2 param set</code> 一个坏值被拒绝。</p>
+<p lang="en"><strong>Goal</strong>: the node <code>speed_guard</code> works to the interface in “The brief”; publishing by hand shows the limiting, the stop and the fail safe; <code>ros2 param set</code> with a bad value is refused.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：QoS</span><span lang="en">Hint 1: QoS</span></summary>
+<p lang="zh-CN">激光话题用 <code>rclcpp::SensorDataQoS()</code> 订阅（best effort），因为大多数激光驱动就是这样发布的，Phase 3 讲过 QoS 不匹配时一条消息都收不到。速度指令用默认的深度 10。</p>
+<p lang="en">Subscribe to the scan with <code>rclcpp::SensorDataQoS()</code> (best effort), because that is how most laser drivers publish; Phase 3 showed that with mismatched QoS not a single message arrives. Velocity commands use the default depth of 10.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：失效安全放在哪里</span><span lang="en">Hint 2: where the fail safe goes</span></summary>
+<p lang="zh-CN">失效安全不需要定时器：每次收到 <code>cmd_vel_in</code> 时检查「最后一帧 scan 是不是在 <code>scan_timeout</code> 之内」。用节点时钟 <code>now()</code> 记时间，这样以后用仿真时间（<code>use_sim_time</code>）也成立。</p>
+<p lang="en">The fail safe needs no timer: on every <code>cmd_vel_in</code>, check whether the last scan is within <code>scan_timeout</code>. Record times with the node clock, <code>now()</code>, so that it still holds later with simulated time (<code>use_sim_time</code>).</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：参数回调</span><span lang="en">Hint 3: the parameter callback</span></summary>
+<p lang="zh-CN">参数回调里，先拷一份当前限值，把这次要改的参数写进拷贝，用 <code>check_limits</code> 检查拷贝，通过才赋值回去。这样一次改两个参数（<code>ros2 param load</code>）也能正确判断。</p>
+<p lang="en">In the parameter callback, copy the current limits, write the parameters being changed into the copy, check the copy with <code>check_limits</code>, and assign it back only if it passes. That way a change of two parameters at once (<code>ros2 param load</code>) is also judged correctly.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：B 部分</span><span lang="en">Step-by-step walkthrough: Part B</span></summary>
+<h4 lang="zh-CN">第 5 步 · 写节点，补全 CMake 和 package.xml</h4><h4 lang="en">Step 5 · Write the node, complete CMake and package.xml</h4>
+<p lang="zh-CN"><strong>为什么</strong>：节点只做接线：声明参数、订阅、调规则、发布。所有判断都在 A 部分的库里，所以这个文件读起来应该像一张接线图。</p>
+<p lang="en"><strong>Why</strong>: The node only does the wiring: declare parameters, subscribe, call the rule, publish. Every decision lives in Part A’s library, so this file should read like a wiring diagram.</p>
+<pre data-lang="cpp" data-file="lg_speed_guard/src/speed_guard_node.cpp">// speed_guard: subscribes to cmd_vel_in and scan, publishes a limited cmd_vel.
+#include &lt;chrono&gt;
+#include &lt;cmath&gt;
+#include &lt;functional&gt;
+#include &lt;limits&gt;
+#include &lt;memory&gt;
+#include &lt;string&gt;
+#include &lt;vector&gt;
+
+#include "geometry_msgs/msg/twist.hpp"
+#include "lg_speed_guard/speed_limit.hpp"
+#include "rclcpp/rclcpp.hpp"
+#include "sensor_msgs/msg/laser_scan.hpp"
+
+using namespace std::chrono_literals;
+using geometry_msgs::msg::Twist;
+using sensor_msgs::msg::LaserScan;
+
+namespace lg_speed_guard
+{
+
+class SpeedGuard : public rclcpp::Node
+{
+public:
+  SpeedGuard()
+  : Node("speed_guard")
+  {
+    limits_.stop_distance = declare_parameter("stop_distance", 0.3);
+    limits_.slow_distance = declare_parameter("slow_distance", 1.0);
+    limits_.max_speed = declare_parameter("max_speed", 0.5);
+    half_fov_ = declare_parameter("forward_fov_deg", 60.0) * M_PI / 360.0;
+    scan_timeout_ = rclcpp::Duration::from_seconds(declare_parameter("scan_timeout", 0.5));
+    if (const char * err = check_limits(limits_); *err) {
+      throw std::invalid_argument(err);
+    }
+    param_cb_ = add_on_set_parameters_callback(
+      std::bind(&amp;SpeedGuard::on_set_parameters, this, std::placeholders::_1));
+
+    pub_ = create_publisher&lt;Twist&gt;("cmd_vel", 10);
+    scan_sub_ = create_subscription&lt;LaserScan&gt;(
+      "scan", rclcpp::SensorDataQoS(),
+      [this](LaserScan::ConstSharedPtr msg) {on_scan(*msg);});
+    cmd_sub_ = create_subscription&lt;Twist&gt;(
+      "cmd_vel_in", 10, [this](Twist::ConstSharedPtr msg) {on_cmd(*msg);});
+    RCLCPP_INFO(
+      get_logger(), "stop %.2f m, slow %.2f m, max %.2f m/s, fov %.0f deg",
+      limits_.stop_distance, limits_.slow_distance, limits_.max_speed,
+      half_fov_ * 360.0 / M_PI);
+  }
+
+private:
+  void on_scan(const LaserScan &amp; s)
+  {
+    nearest_ = nearest_ahead(
+      s.ranges, s.angle_min, s.angle_increment, s.range_min, s.range_max, half_fov_);
+    last_scan_ = now();
+    have_scan_ = true;
+  }
+
+  void on_cmd(const Twist &amp; in)
+  {
+    Twist out = in;
+    const bool fresh = have_scan_ &amp;&amp; (now() - last_scan_) &lt;= scan_timeout_;
+    if (!fresh) {
+      // Fail safe: without a recent scan we cannot see, so we do not move.
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 2000, "no recent scan: stopping");
+      out = Twist();
+    } else {
+      out.linear.x = limit_forward(in.linear.x, nearest_, limits_);
+    }
+    pub_-&gt;publish(out);
+  }
+
+  rcl_interfaces::msg::SetParametersResult on_set_parameters(
+    const std::vector&lt;rclcpp::Parameter&gt; &amp; params)
+  {
+    Limits next = limits_;
+    for (const auto &amp; p : params) {
+      if (p.get_name() == "stop_distance") {next.stop_distance = p.as_double();}
+      if (p.get_name() == "slow_distance") {next.slow_distance = p.as_double();}
+      if (p.get_name() == "max_speed") {next.max_speed = p.as_double();}
+    }
+    rcl_interfaces::msg::SetParametersResult result;
+    const char * err = check_limits(next);
+    result.successful = (*err == '\0');
+    result.reason = err;
+    if (result.successful) {limits_ = next;}
+    return result;
+  }
+
+  Limits limits_{};
+  double half_fov_{};
+  rclcpp::Duration scan_timeout_{0, 0};
+  double nearest_{std::numeric_limits&lt;double&gt;::infinity()};
+  rclcpp::Time last_scan_;
+  bool have_scan_{false};
+  rclcpp::Publisher&lt;Twist&gt;::SharedPtr pub_;
+  rclcpp::Subscription&lt;LaserScan&gt;::SharedPtr scan_sub_;
+  rclcpp::Subscription&lt;Twist&gt;::SharedPtr cmd_sub_;
+  OnSetParametersCallbackHandle::SharedPtr param_cb_;
+};
+
+}  // namespace lg_speed_guard
+
+int main(int argc, char ** argv)
+{
+  rclcpp::init(argc, argv);
+  rclcpp::spin(std::make_shared&lt;lg_speed_guard::SpeedGuard&gt;());
+  rclcpp::shutdown();
+  return 0;
+}</pre>
+<p lang="zh-CN">几处值得注意：构造函数里参数不合理就抛异常，节点根本起不来，这比带着坏参数运行好；<code>RCLCPP_WARN_THROTTLE</code> 每 2 秒最多打一条，不然 20 Hz 的指令会刷屏；失效安全时连转向也清零（<code>out = Twist()</code>），因为看不见的时候原地转也可能扫到人。</p>
+<p lang="en">A few things to notice: the constructor throws if the parameters make no sense, so the node does not start at all, which is better than running with bad parameters; <code>RCLCPP_WARN_THROTTLE</code> prints at most one line every 2 seconds, or 20 Hz commands would flood the log; the fail safe zeroes turning too (<code>out = Twist()</code>), because turning on the spot while blind can also sweep into someone.</p>
+<p lang="zh-CN">CMake：把生成的 lint 块换成下面的内容，加 <code>-Werror</code>，安装可执行文件和 <code>launch</code>、<code>config</code> 目录（C 部分会用到；集成测试那几行也一起给出，C 部分再解释）：</p>
+<p lang="en">CMake: replace the generated lint block with the content below, add <code>-Werror</code>, and install the executable and the <code>launch</code> and <code>config</code> folders (Part C uses them; the integration-test lines are shown here too and explained in Part C):</p>
+<pre data-lang="cmake" data-file="lg_speed_guard/CMakeLists.txt">cmake_minimum_required(VERSION 3.16)
+project(lg_speed_guard)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_compile_options(-Wall -Wextra -Wpedantic -Werror)
+endif()
+set(CMAKE_CXX_STANDARD 17)
+
+find_package(ament_cmake REQUIRED)
+find_package(rclcpp REQUIRED)
+find_package(geometry_msgs REQUIRED)
+find_package(sensor_msgs REQUIRED)
+
+# The rule itself, with no ROS in it, so that it can be unit-tested on its own.
+add_library(speed_limit src/speed_limit.cpp)
+target_include_directories(speed_limit PUBLIC
+  $&lt;BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include&gt;
+  $&lt;INSTALL_INTERFACE:include&gt;)
+
+add_executable(speed_guard src/speed_guard_node.cpp)
+target_link_libraries(speed_guard speed_limit
+  rclcpp::rclcpp ${geometry_msgs_TARGETS} ${sensor_msgs_TARGETS})
+
+install(TARGETS speed_guard DESTINATION lib/${PROJECT_NAME})
+install(TARGETS speed_limit ARCHIVE DESTINATION lib)
+install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_gtest REQUIRED)
+  ament_add_gtest(test_speed_limit test/test_speed_limit.cpp)
+  target_link_libraries(test_speed_limit speed_limit)
+
+  # Each launch test gets a ROS_DOMAIN_ID of its own (only when ROS_DOMAIN_ID is unset;
+  # run "env -u ROS_DOMAIN_ID colcon test" where it is set), so that no other node on the
+  # machine (a forgotten speed_guard, a parallel test) can talk to it.
+  find_package(ament_cmake_ros REQUIRED)
+  find_package(launch_testing_ament_cmake REQUIRED)
+  add_launch_test(test/test_speed_guard_launch.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    TIMEOUT 60)
+endif()
+
+ament_package()</pre>
+<p lang="zh-CN"><code>package.xml</code>：填上真正的描述和你自己的维护者信息，版本改成 0.1.0，列出全部测试依赖。CI 上的 <code>rosdep</code> 只认这里写的东西：漏写一个，本机能过，CI 会失败。</p>
+<p lang="en"><code>package.xml</code>: fill in a real description and your own maintainer details, set the version to 0.1.0, and list every test dependency. <code>rosdep</code> in CI knows only what is written here: leave one out, and it passes on your machine and fails in CI.</p>
+<pre data-lang="xml" data-file="lg_speed_guard/package.xml">&lt;?xml version="1.0"?&gt;
+&lt;?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?&gt;
+&lt;package format="3"&gt;
+  &lt;name&gt;lg_speed_guard&lt;/name&gt;
+  &lt;version&gt;0.1.0&lt;/version&gt;
+  &lt;description&gt;Slows and stops a mobile robot in front of obstacles: limits the commanded velocity using the nearest laser return ahead, and stops when the scan goes stale.&lt;/description&gt;
+  &lt;maintainer email="you@example.org"&gt;Your Name&lt;/maintainer&gt;
+  &lt;license&gt;Apache-2.0&lt;/license&gt;
+
+  &lt;buildtool_depend&gt;ament_cmake&lt;/buildtool_depend&gt;
+
+  &lt;depend&gt;rclcpp&lt;/depend&gt;
+  &lt;depend&gt;geometry_msgs&lt;/depend&gt;
+  &lt;depend&gt;sensor_msgs&lt;/depend&gt;
+
+  &lt;test_depend&gt;ament_cmake_gtest&lt;/test_depend&gt;
+  &lt;test_depend&gt;ament_cmake_ros&lt;/test_depend&gt;
+  &lt;test_depend&gt;ament_cmake_pytest&lt;/test_depend&gt;
+  &lt;test_depend&gt;launch_testing_ament_cmake&lt;/test_depend&gt;
+  &lt;test_depend&gt;launch_testing_ros&lt;/test_depend&gt;
+  &lt;test_depend&gt;rclpy&lt;/test_depend&gt;
+  &lt;test_depend&gt;rcl_interfaces&lt;/test_depend&gt;
+
+  &lt;export&gt;
+    &lt;build_type&gt;ament_cmake&lt;/build_type&gt;
+  &lt;/export&gt;
+&lt;/package&gt;</pre>
+<div class="note" lang="zh-CN">参考答案去掉了 <code>ros2 pkg create</code> 生成的 <code>ament_lint_auto</code> 块，让这一阶段专注在行为测试上。把它加回来、修掉 cpplint 和 uncrustify 报出的格式问题，是一个不错的附加练习；本页没有对参考答案跑过这些检查。</div>
+<div class="note" lang="en">The reference solution drops the <code>ament_lint_auto</code> block that <code>ros2 pkg create</code> generated, keeping this stage on behaviour tests. Putting it back and fixing what cpplint and uncrustify report is a good extra exercise; this page has not run those checks on the reference solution.</div>
+<pre data-lang="sh">colcon build --packages-select lg_speed_guard</pre>
+<pre data-lang="text">Starting &gt;&gt;&gt; lg_speed_guard
+Finished &lt;&lt;&lt; lg_speed_guard [8.53s]
+
+Summary: 1 package finished [8.61s]</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：没有 <code>warning:</code>（有的话 <code>-Werror</code> 会让构建失败），<code>ros2 pkg executables lg_speed_guard</code> 列出 <code>lg_speed_guard speed_guard</code>。</p>
+<p lang="en"><strong>How you know</strong>: No <code>warning:</code> (with <code>-Werror</code>, any would fail the build), and <code>ros2 pkg executables lg_speed_guard</code> lists <code>lg_speed_guard speed_guard</code>.</p>
+<h4 lang="zh-CN">第 6 步 · 手动驱动节点，亲眼看每条需求</h4><h4 lang="en">Step 6 · Drive the node by hand and see each requirement</h4>
+<p lang="zh-CN"><strong>为什么</strong>：自动测试之前，先用命令行把每条需求亲手过一遍。你会看到真实消息长什么样，写集成测试时就知道该断言什么。</p>
+<p lang="en"><strong>Why</strong>: Before automating, walk each requirement through by hand from the command line. You see what real messages look like, and then you know what the integration test should assert.</p>
+<p lang="zh-CN">开四个终端（每个都 <code>docker compose exec ros bash</code>，再 <code>cd /root/ws &amp;&amp; source install/setup.bash</code>）。终端 1 起节点，终端 2 假装激光雷达，终端 3 假装遥控，终端 4 观察：</p>
+<p lang="en">Open four terminals (each one <code>docker compose exec ros bash</code>, then <code>cd /root/ws &amp;&amp; source install/setup.bash</code>). Terminal 1 runs the node, terminal 2 pretends to be the laser scanner, terminal 3 pretends to be teleoperation, terminal 4 watches:</p>
+<pre data-lang="sh"># terminal 1
+ros2 run lg_speed_guard speed_guard
+
+# terminal 2: 11 beams from -0.5 to 0.5 rad, all at 0.65 m
+ros2 topic pub -r 10 --qos-profile sensor_data /scan sensor_msgs/msg/LaserScan \
+  "{angle_min: -0.5, angle_max: 0.5, angle_increment: 0.1, range_min: 0.05, range_max: 10.0,
+    ranges: [0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65]}"
+
+# terminal 3: ask for 0.5 m/s forward while turning
+ros2 topic pub -r 10 /cmd_vel_in geometry_msgs/msg/Twist "{linear: {x: 0.5}, angular: {z: 0.2}}"
+
+# terminal 4
+ros2 topic echo --once /cmd_vel</pre>
+<pre data-lang="text">$ ros2 topic echo --once /cmd_vel
+linear:
+  x: 0.2499999829701015
+  y: 0.0
+  z: 0.0
+angular:
+  x: 0.0
+  y: 0.0
+  z: 0.2
+---</pre>
+<p lang="zh-CN">请求 0.5 m/s，障碍物在 0.65 m，正好在 0.3 和 1.0 中间，所以上限是 0.25 m/s（R3）；转向 0.2 原样通过。为什么是 0.2499999829701015 而不是 0.25？<code>LaserScan.ranges</code> 是 <code>float32</code>，0.65 存成 float 是 0.64999997615814…，算出来就差这么一点。这也是为什么单元测试用 <code>EXPECT_NEAR</code>、集成测试用 <code>assertAlmostEqual</code>。</p>
+<p lang="en">The request is 0.5 m/s and the obstacle is at 0.65 m, exactly halfway between 0.3 and 1.0, so the cap is 0.25 m/s (R3); turning at 0.2 passes unchanged. Why 0.2499999829701015 rather than 0.25? <code>LaserScan.ranges</code> is <code>float32</code>, and 0.65 stored as a float is 0.64999997615814…, which is exactly this small difference. That is also why the unit tests use <code>EXPECT_NEAR</code> and the integration test <code>assertAlmostEqual</code>.</p>
+<p lang="zh-CN">接着在终端 4 试 R6：先改一个坏值，再改一个好值，看输出跟着变：</p>
+<p lang="en">Then try R6 in terminal 4: first a bad value, then a good one, and watch the output follow:</p>
+<pre data-lang="sh">ros2 param set /speed_guard slow_distance 0.2
+ros2 param set /speed_guard slow_distance 1.3
+ros2 topic echo --once /cmd_vel --field linear.x</pre>
+<pre data-lang="text">Setting parameter failed: slow_distance must be &gt; stop_distance
+Set parameter successful
+0.17499998807907105
+---</pre>
+<p lang="zh-CN">0.2 比 <code>stop_distance</code> 0.3 还小，被拒绝，原因原样传回命令行。1.3 合理，生效后上限变成 0.5 × (0.65 − 0.3) / (1.3 − 0.3) = 0.175。最后在终端 2 按 Ctrl-C 停掉假激光，过一秒再看：</p>
+<p lang="en">0.2 is below <code>stop_distance</code> 0.3, so it is refused, and the reason reaches the command line as written. 1.3 makes sense; once in force, the cap becomes 0.5 × (0.65 − 0.3) / (1.3 − 0.3) = 0.175. Finally, stop the fake scanner in terminal 2 with Ctrl-C, wait a second and look again:</p>
+<pre data-lang="sh">ros2 topic echo --once /cmd_vel --field linear.x</pre>
+<pre data-lang="text">0.0
+---</pre>
+<p lang="zh-CN">终端 1 的节点日志：</p>
+<p lang="en">The node’s log in terminal 1:</p>
+<pre data-lang="text">[INFO] [1796684538.748176935] [speed_guard]: stop 0.30 m, slow 1.00 m, max 0.50 m/s, fov 60 deg
+[WARN] [1796684549.062986439] [speed_guard]: no recent scan: stopping
+[WARN] [1796684551.162792818] [speed_guard]: no recent scan: stopping</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：五样都看到：0.25 附近的限速、被拒绝的参数和原因、改参数后 0.175、激光停掉后 0.0、日志里的 <code>no recent scan: stopping</code>（每 2 秒最多一条）。</p>
+<p lang="en"><strong>How you know</strong>: You saw all five: the cap near 0.25, the refused parameter with its reason, 0.175 after the change, 0.0 once the scan stopped, and <code>no recent scan: stopping</code> in the log (at most one every 2 seconds).</p>
+<p lang="zh-CN"><strong>常见错误</strong>：节点里用默认 QoS（reliable）订阅 <code>scan</code>。真实的激光驱动和终端 2 的 <code>--qos-profile sensor_data</code> 都以 best effort 发布，Phase 3 讲过：reliable 的订阅者和 best effort 的发布者不兼容，一条消息也收不到，节点只会一直报 <code>no recent scan: stopping</code>。反过来（reliable 发布、best effort 订阅）是兼容的，所以节点这一侧用 <code>SensorDataQoS</code> 两种发布者都能收到。</p>
+<p lang="en"><strong>Common mistake</strong>: Subscribing to <code>scan</code> with the default QoS (reliable) in the node. Real laser drivers, like terminal 2 with <code>--qos-profile sensor_data</code>, publish best effort, and as Phase 3 showed, a reliable subscriber and a best-effort publisher are incompatible: not one message arrives, and the node keeps reporting <code>no recent scan: stopping</code>. The other way round (reliable publisher, best-effort subscriber) is compatible, so with <code>SensorDataQoS</code> on the node side both kinds of publisher get through.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：用完不关节点。用 <code>&amp;</code> 放到后台的 <code>ros2 run</code>，<code>kill</code> 掉它的进程号并不会结束真正的节点进程。下面是实际测到的：</p>
+<p lang="en"><strong>Common mistake</strong>: Leaving nodes running. For a <code>ros2 run</code> sent to the background with <code>&amp;</code>, a <code>kill</code> of its process ID does not end the real node process. Measured:</p>
+<pre data-lang="sh">ros2 run lg_speed_guard speed_guard &gt; /dev/null 2&gt;&amp;1 &amp;
+kill $!; sleep 2
+ps -eo pid,stat,args | grep '[l]ib/lg_speed_guard/speed_guard'</pre>
+<pre data-lang="text">   2098 Sl   /ws/install/lg_speed_guard/lib/lg_speed_guard/speed_guard</pre>
+<p lang="zh-CN">之后再 <code>ros2 node info /speed_guard</code>，ROS 自己也会提醒你：</p>
+<p lang="en">Run <code>ros2 node info /speed_guard</code> afterwards and ROS itself warns you:</p>
+<pre data-lang="text">There are 2 nodes in the graph with the exact name "/speed_guard". You are seeing information about only one of them.</pre>
+<p lang="zh-CN">在前台用 Ctrl-C 结束节点；已经漏掉的用 <code>pkill -f lib/lg_speed_guard/speed_guard</code> 清理，再用 <code>ros2 node list</code> 确认。第 8 步会看到漏掉的节点怎样把集成测试搞红。</p>
+<p lang="en">End nodes with Ctrl-C in the foreground; clean up ones that got away with <code>pkill -f lib/lg_speed_guard/speed_guard</code> and confirm with <code>ros2 node list</code>. Step 8 shows how a node that got away turns the integration test red.</p>
+<pre data-lang="sh">git add . &amp;&amp; git commit -m "speed_guard: the node, with parameter checks and a stale-scan stop"    # on the Mac</pre>
+</details>
+<h3 lang="zh-CN">C · launch 文件、参数文件和集成测试</h3><h3 lang="en">C · The launch file, the parameter file and the integration tests</h3>
+<p lang="zh-CN"><strong>要做到</strong>：<code>ros2 launch lg_speed_guard speed_guard.launch.py</code> 用安装好的 YAML 启动节点，也能用 <code>params:=</code> 换一个 YAML；至少 5 个 launch_testing 测试覆盖 R2、R3、R5、R6；<code>colcon test-result --verbose</code> 全绿；测试在有别的 <code>speed_guard</code> 运行时也不受影响。</p>
+<p lang="en"><strong>Goal</strong>: <code>ros2 launch lg_speed_guard speed_guard.launch.py</code> starts the node with the installed YAML, and <code>params:=</code> swaps in another YAML; at least 5 launch_testing tests cover R2, R3, R5 and R6; <code>colcon test-result --verbose</code> is all green; the tests are unaffected by another <code>speed_guard</code> running at the same time.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：launch 和 YAML</span><span lang="en">Hint 1: launch and YAML</span></summary>
+<p lang="zh-CN">launch 文件用 <code>DeclareLaunchArgument</code> 声明 <code>params</code>，默认值用 <code>PathJoinSubstitution([FindPackageShare(...), 'config', ...])</code> 指向安装目录里的 YAML。YAML 顶层的键必须是节点名 <code>speed_guard</code>，下面一层是 <code>ros__parameters</code>（两个下划线）。</p>
+<p lang="en">The launch file declares <code>params</code> with <code>DeclareLaunchArgument</code>, defaulting via <code>PathJoinSubstitution([FindPackageShare(...), 'config', ...])</code> to the YAML in the install folder. The YAML’s top-level key must be the node name <code>speed_guard</code>, with <code>ros__parameters</code> (two underscores) one level down.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：集成测试的结构</span><span lang="en">Hint 2: the shape of the integration test</span></summary>
+<p lang="zh-CN">测试类里建一个 rclpy 节点，发布者和订阅者在 <code>setUp</code> 里建；写一个辅助函数「以 20 Hz 发 scan 和指令若干秒，返回最后一条输出」，每个测试只剩一两行。R6 用 <code>rcl_interfaces/srv/SetParameters</code> 服务客户端调 <code>/speed_guard/set_parameters</code>。</p>
+<p lang="en">Create an rclpy node in the test class, with publishers and subscribers made in <code>setUp</code>; write one helper, “publish scan and command at 20 Hz for a few seconds and return the last output”, and each test shrinks to a line or two. For R6, call <code>/speed_guard/set_parameters</code> with an <code>rcl_interfaces/srv/SetParameters</code> service client.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：测试偶尔莫名其妙地失败</span><span lang="en">Hint 3: tests fail for no clear reason</span></summary>
+<p lang="zh-CN">测试互相干扰，或者被后台漏掉的节点干扰：Phase 7 讲过，用 <code>ament_cmake_ros</code> 的 <code>run_test_isolated.py</code> 做 <code>add_launch_test</code> 的 <code>RUNNER</code>。</p>
+<p lang="en">Tests disturbing each other, or disturbed by a node left in the background: as Phase 7 showed, make <code>run_test_isolated.py</code> from <code>ament_cmake_ros</code> the <code>RUNNER</code> of <code>add_launch_test</code>.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：C 部分</span><span lang="en">Step-by-step walkthrough: Part C</span></summary>
+<h4 lang="zh-CN">第 7 步 · launch 文件和 YAML</h4><h4 lang="en">Step 7 · The launch file and the YAML</h4>
+<p lang="zh-CN"><strong>为什么</strong>：别人用你的节点时不会去读源码找参数名。一个 launch 文件加一个带注释的 YAML，就是这个节点的「使用说明」；<code>params</code> 参数让部署的人不改软件包也能换配置。</p>
+<p lang="en"><strong>Why</strong>: Someone using your node will not read the source to find parameter names. A launch file plus a YAML is the node’s user manual, and the <code>params</code> argument lets whoever deploys it change the configuration without touching the package.</p>
+<pre data-lang="py" data-file="lg_speed_guard/launch/speed_guard.launch.py">from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument
+from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
+from launch_ros.actions import Node
+from launch_ros.substitutions import FindPackageShare
+
+
+def generate_launch_description():
+    params = LaunchConfiguration('params')
+    return LaunchDescription([
+        DeclareLaunchArgument(
+            'params',
+            default_value=PathJoinSubstitution(
+                [FindPackageShare('lg_speed_guard'), 'config', 'speed_guard.yaml']),
+            description='YAML file with the speed_guard parameters'),
+        Node(
+            package='lg_speed_guard',
+            executable='speed_guard',
+            name='speed_guard',
+            parameters=[params],
+            output='screen'),
+    ])</pre>
+<pre data-lang="yaml" data-file="lg_speed_guard/config/speed_guard.yaml">speed_guard:
+  ros__parameters:
+    stop_distance: 0.3
+    slow_distance: 1.0
+    max_speed: 0.5
+    forward_fov_deg: 60.0
+    scan_timeout: 0.5</pre>
+<pre data-lang="sh">colcon build --packages-select lg_speed_guard &amp;&amp; source install/setup.bash
+ros2 launch lg_speed_guard speed_guard.launch.py      # Ctrl-C to stop</pre>
+<pre data-lang="text">[INFO] [launch]: All log files can be found below /root/.ros/log/2026-12-07-23-10-15-198371-...
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [speed_guard-1]: process started with pid [2765]
+[speed_guard-1] [INFO] [1796685015.266262289] [speed_guard]: stop 0.30 m, slow 1.00 m, max 0.50 m/s, fov 60 deg
+[WARNING] [launch]: user interrupted with ctrl-c (SIGINT)
+[INFO] [speed_guard-1]: sending signal 'SIGINT' to process[speed_guard-1]
+[speed_guard-1] [INFO] [1796685019.960784772] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[speed_guard-1] [INFO] [1796685019.962245136] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+[INFO] [speed_guard-1]: process has finished cleanly [pid 2765]</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：启动那一行的四个数和 YAML 一致。</p>
+<p lang="en"><strong>How you know</strong>: The four numbers on the start-up line match the YAML.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：YAML 顶层写成 <code>/speed_guard</code> 以外的名字（比如包名 <code>lg_speed_guard</code>）。不会报错，参数只是悄悄不生效，节点用默认值启动。检查方法就是看这行启动日志。</p>
+<p lang="en"><strong>Common mistake</strong>: Using a top-level key other than the node name in the YAML (the package name <code>lg_speed_guard</code>, say). Nothing reports an error; the parameters silently do not apply and the node starts with its defaults. The start-up log line is how you check.</p>
+<h4 lang="zh-CN">第 8 步 · 集成测试：从外面检查节点</h4><h4 lang="en">Step 8 · Integration tests: check the node from outside</h4>
+<p lang="zh-CN"><strong>为什么</strong>：单元测试证明规则对，集成测试证明接线对：话题名、QoS、参数回调、超时逻辑，这些单元测试都碰不到。</p>
+<p lang="en"><strong>Why</strong>: Unit tests prove the rule; integration tests prove the wiring: topic names, QoS, the parameter callback and the timeout logic, none of which a unit test touches.</p>
+<pre data-lang="py" data-file="lg_speed_guard/test/test_speed_guard_launch.py">"""Starts speed_guard and checks its behaviour through its topics."""
+import time
+import unittest
+
+import launch
+import launch_ros.actions
+import launch_testing.actions
+import pytest
+import rclpy
+from geometry_msgs.msg import Twist
+from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import SetParameters
+from rclpy.qos import qos_profile_sensor_data
+from sensor_msgs.msg import LaserScan
+
+
+@pytest.mark.launch_test
+def generate_test_description():
+    node = launch_ros.actions.Node(
+        package='lg_speed_guard', executable='speed_guard', name='speed_guard',
+        parameters=[{'stop_distance': 0.3, 'slow_distance': 1.0, 'max_speed': 0.5}])
+    return launch.LaunchDescription([node, launch_testing.actions.ReadyToTest()])
+
+
+def scan(distance):
+    s = LaserScan()
+    s.angle_min, s.angle_max, s.angle_increment = -0.5, 0.5, 0.1
+    s.range_min, s.range_max = 0.05, 10.0
+    s.ranges = [distance] * 11
+    return s
+
+
+class TestSpeedGuard(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        rclpy.init()
+
+    @classmethod
+    def tearDownClass(cls):
+        rclpy.shutdown()
+
+    def setUp(self):
+        self.node = rclpy.create_node('speed_guard_tester')
+        self.out = []
+        self.node.create_subscription(Twist, 'cmd_vel', self.out.append, 10)
+        self.scan_pub = self.node.create_publisher(LaserScan, 'scan', qos_profile_sensor_data)
+        self.cmd_pub = self.node.create_publisher(Twist, 'cmd_vel_in', 10)
+
+    def tearDown(self):
+        self.node.destroy_node()
+
+    def drive(self, distance, speed, seconds=2.0):
+        """Publish a scan and a command at 20 Hz; return the last output speed."""
+        self.out.clear()
+        cmd = Twist()
+        cmd.linear.x = speed
+        end = time.time() + seconds
+        while time.time() &lt; end:
+            if distance is not None:
+                self.scan_pub.publish(scan(distance))
+            self.cmd_pub.publish(cmd)
+            rclpy.spin_once(self.node, timeout_sec=0.05)
+        self.assertTrue(self.out, 'speed_guard published nothing on cmd_vel')
+        return self.out[-1].linear.x
+
+    def test_free_road(self):
+        self.assertAlmostEqual(self.drive(5.0, 0.4), 0.4, places=6)
+
+    def test_slows_down(self):
+        self.assertAlmostEqual(self.drive(0.65, 0.5), 0.25, places=6)
+
+    def test_stops_in_front_of_obstacle(self):
+        self.assertEqual(self.drive(0.2, 0.4), 0.0)
+
+    def test_stops_without_scan(self):
+        self.drive(5.0, 0.4)          # a fresh scan first
+        time.sleep(1.0)               # then the scan goes stale
+        self.assertEqual(self.drive(None, 0.4, seconds=1.0), 0.0)
+
+    def set_double(self, name, value):
+        """Ask speed_guard to change one parameter; return the SetParametersResult."""
+        client = self.node.create_client(SetParameters, '/speed_guard/set_parameters')
+        self.assertTrue(client.wait_for_service(timeout_sec=5.0))
+        value = ParameterValue(type=ParameterType.PARAMETER_DOUBLE, double_value=value)
+        future = client.call_async(
+            SetParameters.Request(parameters=[Parameter(name=name, value=value)]))
+        rclpy.spin_until_future_complete(self.node, future, timeout_sec=5.0)
+        return future.result().results[0]
+
+    def test_rejects_bad_parameters(self):
+        result = self.set_double('slow_distance', 0.2)    # below stop_distance 0.3
+        self.assertFalse(result.successful)
+        self.assertEqual(result.reason, 'slow_distance must be &gt; stop_distance')
+        # The old value is still in force: halfway between 0.3 and 1.0 is still 0.25.
+        self.assertAlmostEqual(self.drive(0.65, 0.5), 0.25, places=6)</pre>
+<p lang="zh-CN"><code>generate_test_description</code> 启动被测节点，参数直接写在这里，不依赖 YAML，这样改 YAML 不会让测试变红。<code>ReadyToTest()</code> 告诉框架「可以开始跑测试类了」。R5 的测试先发一段新鲜数据，再停 1 秒（超过 0.5 秒的超时），然后只发指令不发激光。</p>
+<p lang="en"><code>generate_test_description</code> starts the node under test with its parameters written right here, independent of the YAML, so a change to the YAML cannot turn the test red. <code>ReadyToTest()</code> tells the framework that the test class may start. The R5 test first sends fresh data, then waits 1 second (past the 0.5-second timeout), then sends commands without any scan.</p>
+<p lang="zh-CN">先把测试注册成普通的 <code>add_launch_test(test/test_speed_guard_launch.py TIMEOUT 60)</code>，跑一次。下面这次运行时，第 6 步漏掉的那个 <code>speed_guard</code> 还在后台，<code>slow_distance</code> 是 1.3：</p>
+<p lang="en">Register the test first as a plain <code>add_launch_test(test/test_speed_guard_launch.py TIMEOUT 60)</code> and run it once. During the run below, the <code>speed_guard</code> that got away in Step 6 was still in the background, with <code>slow_distance</code> at 1.3:</p>
+<pre data-lang="sh">colcon test --packages-select lg_speed_guard; colcon test-result --verbose</pre>
+<pre data-lang="text">...
+======================================================================
+FAIL: test_rejects_bad_parameters (lg_speed_guard.TestSpeedGuard.test_rejects_bad_parameters)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/ws/src/lg_speed_guard/test/test_speed_guard_launch.py", line 96, in test_rejects_bad_parameters
+    self.assertAlmostEqual(self.drive(0.65, 0.5), 0.25, places=6)
+AssertionError: 0.17499998807907105 != 0.25 within 6 places (0.07500001192092895 difference)
+
+----------------------------------------------------------------------
+Ran 5 tests in 12.369s
+
+FAILED (failures=1)
+...</pre>
+<p lang="zh-CN">0.17499998807907105 正是第 6 步 <code>slow_distance</code> 为 1.3 时的输出。测试订阅 <code>cmd_vel</code> 时收到了两个节点的消息，最后一条恰好来自后台那个。这类失败在 CI 上不会出现（CI 机器是干净的），只在你的机器上偶尔出现，最浪费时间。修法是给测试一个独占的 ROS 域，就是现在 CMakeLists.txt 里的写法：</p>
+<p lang="en">0.17499998807907105 is exactly Step 6’s output with <code>slow_distance</code> at 1.3. The test, subscribed to <code>cmd_vel</code>, received messages from both nodes, and the last one happened to come from the background one. Failures like this never appear in CI (the CI machine is clean); they appear now and then on your own machine, and they waste the most time. The fix is to give the test a ROS domain of its own, which is how CMakeLists.txt now does it:</p>
+<pre data-lang="cmake">  find_package(ament_cmake_ros REQUIRED)
+  find_package(launch_testing_ament_cmake REQUIRED)
+  add_launch_test(test/test_speed_guard_launch.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    TIMEOUT 60)</pre>
+<p lang="zh-CN"><code>package.xml</code> 里要有 <code>&lt;test_depend&gt;ament_cmake_ros&lt;/test_depend&gt;</code>。还有一个细节决定它在你的实验容器里有没有用：<code>run_test_isolated.py</code> 只在环境里<strong>没有</strong> <code>ROS_DOMAIN_ID</code> 时才挑一个新域号，已经设了就沿用（它的源码注释原话是 “If ROS_DOMAIN_ID is already set, respect that domain ID and use it”）。实验容器的 <code>compose.yaml</code> 设了 <code>ROS_DOMAIN_ID: "42"</code>，所以在那里要让测试看不到这个变量。下面模拟实验容器：设好 42，后台起一个 <code>slow_distance</code> 为 1.3 的 <code>speed_guard</code>，测试跑两遍：</p>
+<p lang="en"><code>package.xml</code> needs <code>&lt;test_depend&gt;ament_cmake_ros&lt;/test_depend&gt;</code>. One more detail decides whether it helps in your lab container: <code>run_test_isolated.py</code> picks a new domain only when <code>ROS_DOMAIN_ID</code> is <strong>not</strong> set, and keeps it otherwise (its source comment says “If ROS_DOMAIN_ID is already set, respect that domain ID and use it”). The lab container’s <code>compose.yaml</code> sets <code>ROS_DOMAIN_ID: "42"</code>, so there the tests must not see that variable. Below, imitating the lab container: 42 is set, a <code>speed_guard</code> with <code>slow_distance</code> at 1.3 runs in the background, and the tests run twice:</p>
+<pre data-lang="sh">colcon build --packages-select lg_speed_guard &amp;&amp; source install/setup.bash
+ros2 run lg_speed_guard speed_guard &gt; /dev/null 2&gt;&amp;1 &amp;
+sleep 3; ros2 param set /speed_guard slow_distance 1.3
+colcon test --packages-select lg_speed_guard; colcon test-result
+env -u ROS_DOMAIN_ID colcon test --packages-select lg_speed_guard; colcon test-result
+pkill -f lib/lg_speed_guard/speed_guard</pre>
+<pre data-lang="text">Set parameter successful
+build/lg_speed_guard/Testing/20261207-2312/Test.xml: 2 tests, 0 errors, 1 failure, 0 skipped
+build/lg_speed_guard/test_results/lg_speed_guard/test_test_speed_guard_launch.py.xunit.xml: 5 tests, 0 errors, 2 failures, 0 skipped
+
+Summary: 14 tests, 0 errors, 3 failures, 0 skipped
+...
+Summary: 14 tests, 0 errors, 0 failures, 0 skipped</pre>
+<p lang="zh-CN">第一遍在域 42 里，和后台节点撞在一起，3 个失败；第二遍去掉 <code>ROS_DOMAIN_ID</code>，启动器自己挑了一个空闲的域号，全部通过。在实验容器里，以后都用 <code>env -u ROS_DOMAIN_ID colcon test</code>；CI 的机器上本来就没有这个变量，隔离自动生效。</p>
+<p lang="en">The first run is in domain 42, collides with the background node, and has 3 failures; the second drops <code>ROS_DOMAIN_ID</code>, the runner picks a free domain itself, and everything passes. In the lab container, use <code>env -u ROS_DOMAIN_ID colcon test</code> from now on; CI machines do not have the variable at all, so isolation works there by itself.</p>
+<p lang="zh-CN">干净环境下单独看集成测试的输出（<code>build/lg_speed_guard/launch_test/test_test_speed_guard_launch.py.txt</code>）：</p>
+<p lang="en">The integration test’s own output in a clean environment (<code>build/lg_speed_guard/launch_test/test_test_speed_guard_launch.py.txt</code>):</p>
+<pre data-lang="text">[INFO] [launch]: All log files can be found below /root/.ros/log/2026-12-07-23-01-44-993469-da91d7a02d97-1336
+[INFO] [launch]: Default logging verbosity is set to INFO
+test_free_road (lg_speed_guard.TestSpeedGuard.test_free_road) ... [INFO] [speed_guard-1]: process started with pid [1342]
+[speed_guard-1] [INFO] [1796684505.042412940] [speed_guard]: stop 0.30 m, slow 1.00 m, max 0.50 m/s, fov 60 deg
+ok
+test_rejects_bad_parameters (lg_speed_guard.TestSpeedGuard.test_rejects_bad_parameters) ... ok
+test_slows_down (lg_speed_guard.TestSpeedGuard.test_slows_down) ... ok
+test_stops_in_front_of_obstacle (lg_speed_guard.TestSpeedGuard.test_stops_in_front_of_obstacle) ... ok
+test_stops_without_scan (lg_speed_guard.TestSpeedGuard.test_stops_without_scan) ... [speed_guard-1] [WARN] [1796684516.354063096] [speed_guard]: no recent scan: stopping
+ok
+
+----------------------------------------------------------------------
+Ran 5 tests in 12.351s
+...</pre>
+<p lang="zh-CN">最后的汇总，<code>--all</code> 会把每个结果文件都列出来：</p>
+<p lang="en">And the summary; <code>--all</code> lists every result file:</p>
+<pre data-lang="sh">colcon test-result --all</pre>
+<pre data-lang="text">build/lg_speed_guard/Testing/20261207-2301/Test.xml: 2 tests, 0 errors, 0 failures, 0 skipped
+build/lg_speed_guard/test_results/lg_speed_guard/test_speed_limit.gtest.xml: 7 tests, 0 errors, 0 failures, 0 skipped
+build/lg_speed_guard/test_results/lg_speed_guard/test_test_speed_guard_launch.py.xunit.xml: 5 tests, 0 errors, 0 failures, 0 skipped
+
+Summary: 14 tests, 0 errors, 0 failures, 0 skipped</pre>
+<p lang="zh-CN">14 个测试是怎么数出来的：<code>Test.xml</code> 是 CTest 自己的记录，每个注册的测试一条（gtest 程序和 launch 测试各一条，共 2）；<code>test_speed_limit.gtest.xml</code> 里 7 个；launch 测试的 xunit 文件里 5 个。</p>
+<p lang="en">Where the 14 come from: <code>Test.xml</code> is CTest’s own record with one entry per registered test (the gtest program and the launch test, 2 in all); <code>test_speed_limit.gtest.xml</code> holds 7; the launch test’s xunit file holds 5.</p>
+<p lang="zh-CN"><strong>怎么确认</strong>：<code>Summary: 14 tests, 0 errors, 0 failures, 0 skipped</code>，并且后台有别的 <code>speed_guard</code> 时（用 <code>env -u ROS_DOMAIN_ID</code>）结果不变。</p>
+<p lang="en"><strong>How you know</strong>: <code>Summary: 14 tests, 0 errors, 0 failures, 0 skipped</code>, unchanged (with <code>env -u ROS_DOMAIN_ID</code>) when another <code>speed_guard</code> runs in the background.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：只看 <code>colcon test</code> 的退出码。它只报告「测试跑完了」，测试失败时照样返回 0。下面是把 A 部分的变异放回去之后实测的两个退出码：</p>
+<p lang="en"><strong>Common mistake</strong>: Looking only at the exit status of <code>colcon test</code>. It reports only that the tests ran, and returns 0 when they fail. Measured with Part A’s mutation put back in:</p>
+<pre data-lang="sh">colcon test --packages-select lg_speed_guard &gt; /dev/null; echo "colcon test exit=$?"
+colcon test-result &gt; /dev/null; echo "colcon test-result exit=$?"</pre>
+<pre data-lang="text">colcon test exit=0
+colcon test-result exit=1</pre>
+<p lang="zh-CN">所以一定要用 <code>colcon test-result</code> 的退出码判断成败，第 10 步的 CI 也是这样写的。</p>
+<p lang="en">So judge success by the exit status of <code>colcon test-result</code>; Step 10’s CI is written that way too.</p>
+<pre data-lang="sh">git add . &amp;&amp; git commit -m "speed_guard: launch file, YAML, and isolated launch tests for R2, R3, R5, R6"    # on the Mac</pre>
+</details>
+<h3 lang="zh-CN">D · Docker 镜像</h3><h3 lang="en">D · The Docker image</h3>
+<p lang="zh-CN"><strong>要做到</strong>：在 Mac 上 <code>docker build</code> 出一个镜像，<code>docker run</code> 就启动节点；镜像里没有源码和构建目录；挂载另一个 YAML 能改参数。</p>
+<p lang="en"><strong>Goal</strong>: <code>docker build</code> on the Mac makes an image that starts the node on <code>docker run</code>; the image holds no sources and no build folders; mounting another YAML changes the parameters.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示：两个阶段</span><span lang="en">Hint: two stages</span></summary>
+<p lang="zh-CN">两个 <code>FROM</code>：第一阶段 <code>AS build</code> 里 <code>colcon build</code>（关掉测试，<code>-DBUILD_TESTING=OFF</code>），第二阶段 <code>COPY --from=build /ws/install /ws/install</code>。<code>ENTRYPOINT</code> 先 <code>source</code> 安装目录再 <code>exec "$@"</code>，这样 <code>docker run 镜像 任意命令</code> 都在 ROS 环境里跑。</p>
+<p lang="en">Two <code>FROM</code>s: the first stage, <code>AS build</code>, runs <code>colcon build</code> (tests off, <code>-DBUILD_TESTING=OFF</code>); the second does <code>COPY --from=build /ws/install /ws/install</code>. The <code>ENTRYPOINT</code> sources the install folder, then runs <code>exec "$@"</code>, so <code>docker run image any-command</code> runs inside the ROS environment.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：D 部分</span><span lang="en">Step-by-step walkthrough: Part D</span></summary>
+<h4 lang="zh-CN">第 9 步 · 多阶段 Dockerfile，构建，运行，换参数</h4><h4 lang="en">Step 9 · A multi-stage Dockerfile: build, run, change parameters</h4>
+<p lang="zh-CN"><strong>为什么</strong>：镜像是交付给部署的人的东西：他们不需要你的编译器、源码和测试，只需要一条 <code>docker run</code>。<code>.dockerignore</code> 防止本机的 <code>build/</code>、<code>install/</code> 被拷进构建上下文。</p>
+<p lang="en"><strong>Why</strong>: The image is what you hand to whoever deploys: they need neither your compiler, nor your sources, nor your tests, only one <code>docker run</code>. <code>.dockerignore</code> keeps your local <code>build/</code> and <code>install/</code> out of the build context.</p>
+<pre data-lang="sh" data-file="lg_speed_guard/Dockerfile"># Build stage: compile the package without its tests.
+FROM ros:jazzy-ros-base AS build
+WORKDIR /ws
+COPY . src/lg_speed_guard
+RUN . /opt/ros/jazzy/setup.sh \
+ &amp;&amp; colcon build --cmake-args -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+
+# Run stage: the same base image plus the installed package, nothing else.
+FROM ros:jazzy-ros-base
+COPY --from=build /ws/install /ws/install
+ENTRYPOINT ["/bin/bash", "-c", "source /ws/install/setup.bash &amp;&amp; exec \"$@\"", "--"]
+CMD ["ros2", "launch", "lg_speed_guard", "speed_guard.launch.py"]</pre>
+<pre data-lang="text" data-file="lg_speed_guard/.dockerignore">.git
+build
+install
+log</pre>
+<p lang="zh-CN">在 Mac 上，软件包目录里：</p>
+<p lang="en">On the Mac, in the package folder:</p>
+<pre data-lang="sh">cd ~/ros2-lab/share/lg_speed_guard
+docker build -t lg_speed_guard .</pre>
+<pre data-lang="text">...
+#8 12.21 Finished &lt;&lt;&lt; lg_speed_guard [11.8s]
+#8 12.22 
+#8 12.22 Summary: 1 package finished [11.9s]
+#8 DONE 12.3s
+...
+#10 naming to docker.io/library/lg_speed_guard:latest done</pre>
+<pre data-lang="sh">docker run -d --name guard lg_speed_guard
+sleep 5; docker logs guard</pre>
+<pre data-lang="text">[INFO] [launch]: All log files can be found below /root/.ros/log/2026-12-07-23-03-38-116230-...
+[INFO] [launch]: Default logging verbosity is set to INFO
+[INFO] [speed_guard-1]: process started with pid [20]
+[speed_guard-1] [INFO] [1796684618.187654276] [speed_guard]: stop 0.30 m, slow 1.00 m, max 0.50 m/s, fov 60 deg</pre>
+<pre data-lang="sh">docker exec guard bash -c 'source /ws/install/setup.bash &amp;&amp; ros2 node list &amp;&amp; ros2 param get /speed_guard max_speed'
+docker rm -f guard</pre>
+<pre data-lang="text">/speed_guard
+Double value is: 0.5</pre>
+<p lang="zh-CN">换参数不需要重建镜像：把一个 YAML 挂进容器，再用 launch 参数指过去：</p>
+<p lang="en">Changing parameters needs no rebuild: mount a YAML into the container and point the launch argument at it:</p>
+<pre data-lang="sh">printf 'speed_guard:\n  ros__parameters:\n    max_speed: 0.3\n' &gt; slow.yaml
+docker run -d --name g2 -v "$PWD/slow.yaml:/params/slow.yaml:ro" lg_speed_guard \
+  ros2 launch lg_speed_guard speed_guard.launch.py params:=/params/slow.yaml
+sleep 5; docker logs g2 2&gt;&amp;1 | grep 'speed_guard]'; docker rm -f g2</pre>
+<pre data-lang="text">[speed_guard-1] [INFO] [1796684629.980057110] [speed_guard]: stop 0.30 m, slow 1.00 m, max 0.30 m/s, fov 60 deg</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：启动日志出现；<code>max 0.30 m/s</code> 说明挂载的 YAML 生效（只写了 <code>max_speed</code>，其他参数用节点里声明的默认值）。<code>docker run --rm lg_speed_guard ros2 pkg executables lg_speed_guard</code> 输出 <code>lg_speed_guard speed_guard</code>。</p>
+<p lang="en"><strong>How you know</strong>: The start-up log appears; <code>max 0.30 m/s</code> shows the mounted YAML took effect (it sets only <code>max_speed</code>; the rest fall back to the defaults declared in the node). <code>docker run --rm lg_speed_guard ros2 pkg executables lg_speed_guard</code> prints <code>lg_speed_guard speed_guard</code>.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：<code>ENTRYPOINT</code> 用 <code>sh</code> 而不是 <code>bash</code>：<code>source</code> 是 bash 的命令，<code>/bin/sh</code>（Ubuntu 上是 dash）里没有它，容器一启动就报错退出。要么像这里用 <code>bash -c</code>，要么在 sh 里用 <code>.</code>。</p>
+<p lang="en"><strong>Common mistake</strong>: Using <code>sh</code> instead of <code>bash</code> in the <code>ENTRYPOINT</code>: <code>source</code> is a bash command, absent from <code>/bin/sh</code> (dash on Ubuntu), and the container exits with an error at once. Either use <code>bash -c</code> as here, or use <code>.</code> under sh.</p>
+<pre data-lang="sh">git add . &amp;&amp; git commit -m "lg_speed_guard: multi-stage Dockerfile"</pre>
+</details>
+<h3 lang="zh-CN">E · CI 和 README</h3><h3 lang="en">E · CI and the README</h3>
+<p lang="zh-CN"><strong>要做到</strong>：push 之后 GitHub Actions 在一台全新的 Ubuntu 24.04 上构建并跑全部测试，结果是绿的；README 能让一个没见过这个项目的人在五分钟内知道它做什么、怎么用、每条需求由哪个测试检查。</p>
+<p lang="en"><strong>Goal</strong>: after a push, GitHub Actions builds and runs every test on a brand-new Ubuntu 24.04 and comes out green; the README lets someone who has never seen the project learn within five minutes what it does, how to use it, and which test checks each requirement.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示：CI 的两半</span><span lang="en">Hint: the two halves of CI</span></summary>
+<p lang="zh-CN"><code>ros-tooling/setup-ros</code> 负责在机器上装好 ROS 和 colcon、rosdep；之后的构建和测试可以自己写成普通的 shell 命令，和你在容器里敲的一模一样，出问题时最好查。</p>
+<p lang="en"><code>ros-tooling/setup-ros</code> installs ROS, colcon and rosdep on the machine; the build and the tests after it can be plain shell commands, exactly what you type in the container, which is the easiest to debug when something breaks.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：E 部分</span><span lang="en">Step-by-step walkthrough: Part E</span></summary>
+<h4 lang="zh-CN">第 10 步 · GitHub Actions 工作流</h4><h4 lang="en">Step 10 · The GitHub Actions workflow</h4>
+<p lang="zh-CN"><strong>为什么</strong>：CI 是「在别人的机器上也能用」的证据，也是招聘方打开你的仓库时第一眼看到的东西（提交旁边的绿勾或红叉）。</p>
+<p lang="en"><strong>Why</strong>: CI is the evidence that it works on someone else’s machine, and it is the first thing a recruiter sees on opening your repository (the green tick or red cross next to each commit).</p>
+<pre data-lang="yaml" data-file="lg_speed_guard/.github/workflows/ci.yml">name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Build and test with colcon
+        shell: bash
+        run: |
+          mkdir -p ~/ws/src &amp;&amp; cp -r . ~/ws/src/lg_speed_guard
+          cd ~/ws
+          source /opt/ros/jazzy/setup.bash
+          rosdep update
+          rosdep install --from-paths src --ignore-src -y
+          colcon build --event-handlers console_direct+
+          source install/setup.bash        # the launch test looks the package up by name
+          colcon test --event-handlers console_direct+
+          colcon test-result --verbose
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t lg_speed_guard .
+      - name: The node starts in the image
+        run: |
+          docker run -d --name guard lg_speed_guard
+          sleep 5
+          docker logs guard 2&gt;&amp;1 | tee log.txt
+          grep -q "stop 0.30 m, slow 1.00 m" log.txt
+          docker rm -f guard</pre>
+<p lang="zh-CN">逐段读：<code>setup-ros@v0.7</code> 加上 <code>required-ros-distributions: jazzy</code> 会配好 ROS 的 apt 源并安装 Jazzy（2026-12-07 的运行里装的是 <code>ros-jazzy-desktop</code>）；<code>rosdep install --from-paths src</code> 按 <code>package.xml</code> 装依赖，漏写的依赖在这里暴露；构建之后 <code>source install/setup.bash</code>，测试才能按名字找到软件包；最后一行 <code>colcon test-result --verbose</code> 的退出码决定这一步红还是绿（GitHub 的 bash 步骤遇到非零退出码就失败）。<code>docker</code> 任务再确认镜像能构建、节点能在镜像里起来。</p>
+<p lang="en">Section by section: <code>setup-ros@v0.7</code> with <code>required-ros-distributions: jazzy</code> configures the ROS apt source and installs Jazzy (the 2026-12-07 runs installed <code>ros-jazzy-desktop</code>); <code>rosdep install --from-paths src</code> installs the dependencies from <code>package.xml</code>, which is where a missing one shows up; after the build, <code>source install/setup.bash</code> lets the tests find the package by name; the exit status of the last line, <code>colcon test-result --verbose</code>, decides whether the step is red or green (a GitHub bash step fails on a non-zero exit status). The <code>docker</code> job then confirms that the image builds and the node starts inside it.</p>
+<p lang="zh-CN">建一个 GitHub 仓库（私有也行），在 Mac 上推上去，然后在仓库的 Actions 页面看结果：</p>
+<p lang="en">Create a GitHub repository (private is fine), push from the Mac, and watch the result on the repository’s Actions page:</p>
+<pre data-lang="sh">cd ~/ros2-lab/share/lg_speed_guard
+git add . &amp;&amp; git commit -m "ci: build and test on GitHub Actions"
+git remote add origin git@github.com:&lt;you&gt;/lg_speed_guard.git
+git push -u origin main</pre>
+<pre data-lang="text">2: Running with ROS_DOMAIN_ID 1
+2: [INFO] [launch]: All log files can be found below /home/runner/.ros/log/2026-12-07-23-14-35-914898-...
+2: [INFO] [launch]: Default logging verbosity is set to INFO
+2: test_free_road (lg_speed_guard.TestSpeedGuard.test_free_road) ... [INFO] [speed_guard-1]: process started with pid [21135]
+2: [speed_guard-1] [INFO] [1796685275.958353433] [speed_guard]: stop 0.30 m, slow 1.00 m, max 0.50 m/s, fov 60 deg
+2: [speed_guard-1] [WARN] [1796685276.112903338] [speed_guard]: no recent scan: stopping
+2: ok
+2: test_rejects_bad_parameters (lg_speed_guard.TestSpeedGuard.test_rejects_bad_parameters) ... ok
+2: test_slows_down (lg_speed_guard.TestSpeedGuard.test_slows_down) ... ok
+2: test_stops_in_front_of_obstacle (lg_speed_guard.TestSpeedGuard.test_stops_in_front_of_obstacle) ... ok
+2: test_stops_without_scan (lg_speed_guard.TestSpeedGuard.test_stops_without_scan) ... [speed_guard-1] [WARN] [1796685287.345062542] [speed_guard]: no recent scan: stopping
+2: ok
+2: 
+2: ----------------------------------------------------------------------
+2: Ran 5 tests in 12.415s
+2: 
+2: OK
+Summary: 14 tests, 0 errors, 0 failures, 0 skipped</pre>
+<p lang="zh-CN">上面是 2026-12-07 参考答案在 GitHub 的 ubuntu-24.04 机器上的 CI 日志（截取测试部分；arm64 机器上同样是 <code>Summary: 14 tests, 0 errors, 0 failures, 0 skipped</code>）。第一行说明隔离生效：CI 机器上没有 <code>ROS_DOMAIN_ID</code>，启动器挑了域 1。第一个测试开始时节点还没收到激光，所以打了一条 <code>no recent scan: stopping</code>，这正是 R5 的行为。</p>
+<p lang="en">Above is the CI log of the reference solution on GitHub’s ubuntu-24.04 machine on 2026-12-07 (the test part; the arm64 machine also ended with <code>Summary: 14 tests, 0 errors, 0 failures, 0 skipped</code>). The first line shows that isolation worked: there is no <code>ROS_DOMAIN_ID</code> on the CI machine, so the runner picked domain 1. When the first test started, the node had not yet received a scan, so it printed <code>no recent scan: stopping</code>, which is exactly R5.</p>
+<p lang="zh-CN">这个工作流在变绿之前红过两次，两次都只在 GitHub 的机器上出现，容器里从没出现过。如实记下来，因为 CI 第一次红几乎是每个人都会遇到的：</p>
+<p lang="en">This workflow went red twice before it went green, both times only on GitHub’s machines and never in the container. They are recorded here as they happened, because a first red CI run happens to almost everyone:</p>
+<ol>
+<li lang="zh-CN">第一版用 Phase 7 介绍的 <code>ros-tooling/action-ros-ci@v0.4</code> 做构建和测试。gtest 全过，launch 测试一开始就失败：<pre data-lang="text">2: launch_test.py: error: librcl_action.so: cannot open shared object file: No such file or directory</pre>原因没有查清。换成上面直接调用 colcon 的写法，每条命令都和容器里一样，出问题时可以逐条对照。</li>
+<li lang="en">The first version used <code>ros-tooling/action-ros-ci@v0.4</code>, as introduced in Phase 7, for the build and tests. The gtests all passed; the launch test failed at once:<pre data-lang="text">2: launch_test.py: error: librcl_action.so: cannot open shared object file: No such file or directory</pre>The cause was not found. Switching to plain colcon calls, as above, keeps every command identical to the container, so a failure can be compared line by line.</li>
+<li lang="zh-CN">第二版构建之后没有 <code>source install/setup.bash</code>，launch 测试报：<pre data-lang="text">2: [ERROR] [launch]: Caught exception in launch (see debug for traceback): "package 'lg_speed_guard' not found, searching: ['/opt/ros/jazzy']"</pre>它只在 <code>/opt/ros/jazzy</code> 里找软件包。加上那一行之后两台机器都绿了。在容器里不加这一行也能通过，为什么 GitHub 上不同，同样没有查清；加上它在两边都对。</li>
+<li lang="en">The second version did not <code>source install/setup.bash</code> after the build, and the launch test reported:<pre data-lang="text">2: [ERROR] [launch]: Caught exception in launch (see debug for traceback): "package 'lg_speed_guard' not found, searching: ['/opt/ros/jazzy']"</pre>It searched only <code>/opt/ros/jazzy</code> for the package. With that line added, both machines went green. In the container the tests pass without it; why GitHub differs was not found either. With it, both are right.</li>
+</ol>
+<p lang="zh-CN"><strong>常见错误</strong>：CI 红了就在 GitHub 网页上反复改 YAML、反复 push。先读日志里第一条 <code>error</code>，在本地干净容器里复现（下面的本地路线就是干净容器），改好再推。</p>
+<p lang="en"><strong>Common mistake</strong>: Editing the YAML on the GitHub web page and pushing again and again when CI is red. Read the first <code>error</code> in the log, reproduce it in a clean local container (the local route below is one), fix it, then push.</p>
+<p lang="zh-CN"><strong>本地路线</strong>：不想用 GitHub 的话，在 Mac 上用一个全新的官方镜像做同样的事。只读挂载源码，容器用完即删，所以它和 CI 一样「干净」：</p>
+<p lang="en"><strong>The local route</strong>: if you would rather not use GitHub, do the same on the Mac with a brand-new official image. The sources are mounted read-only and the container is thrown away afterwards, so it is as clean as CI:</p>
+<pre data-lang="sh">docker run --rm -v "$PWD:/ws/src/lg_speed_guard:ro" -w /ws ros:jazzy-ros-base bash -c '
+  source /opt/ros/jazzy/setup.bash &amp;&amp;
+  colcon build --event-handlers console_direct- &gt; /dev/null &amp;&amp;
+  colcon test &gt; /dev/null; colcon test-result --verbose'</pre>
+<pre data-lang="text">Summary: 14 tests, 0 errors, 0 failures, 0 skipped</pre>
+<p lang="zh-CN"><code>ros:jazzy-ros-base</code> 里已经有这个软件包需要的全部测试依赖，所以这里省掉了 <code>rosdep</code>；如果你的软件包多了依赖，在 <code>colcon build</code> 之前加 <code>apt-get update &amp;&amp; rosdep update &amp;&amp; rosdep install --from-paths src -y --ignore-src</code>。把这段输出放进 README，就满足验收标准第 7 条的本地路线。</p>
+<p lang="en"><code>ros:jazzy-ros-base</code> already holds every test dependency this package needs, so <code>rosdep</code> is left out here; if your package grows more dependencies, add <code>apt-get update &amp;&amp; rosdep update &amp;&amp; rosdep install --from-paths src -y --ignore-src</code> before <code>colcon build</code>. Put this output in the README and the local route of acceptance criterion 7 is met.</p>
+<h4 lang="zh-CN">第 11 步 · README：给别人看的那一页</h4><h4 lang="en">Step 11 · The README: the page for other people</h4>
+<p lang="zh-CN"><strong>为什么</strong>：README 是交付物的门面。面试官大概率只看它和 CI 的颜色。它要回答四个问题：这是什么、接口是什么、怎么构建运行、怎么知道它是对的。</p>
+<p lang="en"><strong>Why</strong>: The README is the face of the deliverable. An interviewer will most likely read only it and the colour of CI. It answers four questions: what this is, what the interface is, how to build and run it, and how you know it is right.</p>
+<pre data-lang="text" data-file="lg_speed_guard/README.md"># lg_speed_guard
+
+A ROS 2 (Jazzy) node that keeps a mobile robot from driving into things. It sits between whatever
+commands the robot (teleop, a planner) and the base controller:
+
+```
+cmd_vel_in (geometry_msgs/Twist) ──► speed_guard ──► cmd_vel (geometry_msgs/Twist)
+scan (sensor_msgs/LaserScan) ──────►
+```
+
+## Requirements and the tests that check them
+
+| ID | Requirement | Checked by |
+| --- | --- | --- |
+| R1 | Forward and reverse speed never exceed `max_speed`. | `LimitForward.NeverAboveMaxSpeed`, `LimitForward.ReversingIsAllowedButClamped` |
+| R2 | At `stop_distance` or closer, forward speed is 0. | `LimitForward.StopsAtOrInsideStopDistance`, `test_stops_in_front_of_obstacle` |
+| R3 | Between `stop_distance` and `slow_distance` the cap falls linearly; beyond `slow_distance` the request passes unchanged. | `LimitForward.RampsLinearlyInBetween`, `LimitForward.FreeRoadKeepsTheRequest`, `test_slows_down`, `test_free_road` |
+| R4 | Only valid returns within `forward_fov_deg` straight ahead count (NaN, inf and out-of-range readings are ignored). | `NearestAhead.IgnoresInvalidAndSideReturns` |
+| R5 | With no scan for `scan_timeout` seconds, the node publishes a zero command (fail safe). | `test_stops_without_scan` |
+| R6 | A parameter change that would make `slow_distance &lt;= stop_distance` or `max_speed &lt;= 0` is rejected, and the old values stay in force. | `CheckLimits.RejectsNonsense`, `test_rejects_bad_parameters` |
+
+Turning (`angular.z`) always passes through unchanged. Unit tests (`test/test_speed_limit.cpp`) check the rule
+on its own; launch tests (`test/test_speed_guard_launch.py`) start the node and check it through its topics
+and its parameter service.
+
+## Build, test, run
+
+```
+colcon build --packages-select lg_speed_guard
+colcon test --packages-select lg_speed_guard; colcon test-result --verbose
+ros2 launch lg_speed_guard speed_guard.launch.py
+```
+
+`colcon test` returns 0 even when tests fail; `colcon test-result` is the one whose exit status counts.
+The launch test runs in a ROS domain of its own only when `ROS_DOMAIN_ID` is unset; where it is set (the
+course's lab container sets 42), run `env -u ROS_DOMAIN_ID colcon test ...`.
+
+Or in Docker: `docker build -t lg_speed_guard . &amp;&amp; docker run --rm lg_speed_guard`.
+
+## Parameters
+
+| Name | Default | Meaning |
+| --- | --- | --- |
+| `stop_distance` | 0.3 | metres; at or below, forward speed is 0 |
+| `slow_distance` | 1.0 | metres; at or above, no extra limit |
+| `max_speed` | 0.5 | m/s; cap on forward and reverse speed |
+| `forward_fov_deg` | 60.0 | width of the sector straight ahead that counts |
+| `scan_timeout` | 0.5 | seconds without a scan before stopping |</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：找一个没参与的人（或者一周后的你自己），只看 README，问他：R5 由哪个测试检查？怎么把最高速度改成 0.3？能答出来就行。</p>
+<p lang="en"><strong>How you know</strong>: Find someone who was not involved (or yourself a week later), let them read only the README, and ask: which test checks R5? How do I set the top speed to 0.3? If they can answer, it works.</p>
+<pre data-lang="sh">git add . &amp;&amp; git commit -m "README: interface, parameters, requirements traced to tests" &amp;&amp; git push</pre>
+</details>
+
+  <h2 id="writeup" lang="zh-CN">怎么写</h2><h2 id="writeup-en" lang="en">Writing it up</h2>
+<p lang="zh-CN">这一阶段的「报告」就是 README 加上提交历史。README 用参考答案的结构即可，另外加一节「设计说明」，三到五段，回答下面这些面试里一定会被问到的问题：</p>
+<p lang="en">This stage’s write-up is the README plus the commit history. Follow the reference README’s structure, and add a “Design notes” section of three to five paragraphs answering the questions an interview will certainly ask:</p>
+<pre data-lang="text">## Design notes
+
+Why the rule is a separate library without ROS, and what that bought in testing.
+Why scan is subscribed with SensorDataQoS, and what happens with the default QoS.
+What "fail safe" means here: which failures it covers (driver crash, stalled
+network) and which it does not (a scanner that keeps publishing wrong ranges).
+Why a rejected parameter leaves the old values in force, and how that is tested.
+What I would do next: lint (ament_lint_auto), a bag-based regression test,
+a lifecycle node, a slow-down for reversing with a rear sensor.</pre>
+<p lang="zh-CN">最后一段「下一步做什么」最能体现工程判断：它说明你知道这个节点还缺什么，比如它挡不住一个一直在发错误数据的激光雷达，这需要另一类检查。</p>
+<p lang="en">The last paragraph, “what I would do next”, shows engineering judgement best: it says you know what the node still lacks; for instance, it cannot protect against a scanner that keeps publishing wrong data, which needs a different kind of check.</p>
+
+  <h2 id="quiz" lang="zh-CN">自测</h2><h2 id="quiz-en" lang="en">Self-check</h2>
+<form class="quiz" data-quiz="ros2/practical-1">
+  <div class="q" data-answer="b">
+    <p lang="zh-CN">1. 为什么把限速规则放进一个不含 ROS 的库？</p><p lang="en">1. Why put the speed rule into a library with no ROS in it?</p>
+    <label><input type="radio" name="q1" value="a"> <span lang="zh-CN">因为 ROS 2 不允许在节点里写计算</span><span lang="en">Because ROS 2 does not allow computation inside a node</span></label>
+    <label><input type="radio" name="q1" value="b"> <span lang="zh-CN">这样规则能用 gtest 直接测，几十种情况一毫秒跑完，节点只剩接线</span><span lang="en">So that gtest can test the rule directly, dozens of cases in a millisecond, leaving only wiring in the node</span></label>
+    <label><input type="radio" name="q1" value="c"> <span lang="zh-CN">因为这样编译出来的程序更快</span><span lang="en">Because the compiled program runs faster that way</span></label>
+    <div class="why" hidden><span lang="zh-CN">规则和 ROS 解耦之后，单元测试不需要启动任何节点；集成测试只需要证明话题、QoS、参数和超时接对了。</span><span lang="en">With the rule decoupled from ROS, the unit tests start no node at all, and the integration test only has to show that topics, QoS, parameters and the timeout are wired right.</span></div>
+  </div>
+  <div class="q" data-answer="c">
+    <p lang="zh-CN">2. 集成测试在你的机器上偶尔失败，在 CI 上从不失败，输出里的速度恰好是你之前手动设过的值。最可能的原因？</p><p lang="en">2. The integration test fails now and then on your machine and never in CI, and the speed in the output is exactly a value you set by hand earlier. Most likely cause?</p>
+    <label><input type="radio" name="q2" value="a"> <span lang="zh-CN">CI 的机器更快</span><span lang="en">The CI machine is faster</span></label>
+    <label><input type="radio" name="q2" value="b"> <span lang="zh-CN">float32 的舍入误差</span><span lang="en">float32 rounding error</span></label>
+    <label><input type="radio" name="q2" value="c"> <span lang="zh-CN">之前手动起的节点还在后台，和测试在同一个 ROS 域里，测试收到了它的消息</span><span lang="en">A node started by hand earlier is still in the background, in the same ROS domain as the test, and the test received its messages</span></label>
+    <div class="why" hidden><span lang="zh-CN">DDS 会自动发现同一个域里的所有节点。用 run_test_isolated.py 并且不设 ROS_DOMAIN_ID，测试就有自己的域；CI 的机器是干净的，所以从不出现。</span><span lang="en">DDS discovers every node in the same domain by itself. With run_test_isolated.py and ROS_DOMAIN_ID unset, the test gets a domain of its own; the CI machine is clean, which is why it never shows there.</span></div>
+  </div>
+  <div class="q" data-answer="a">
+    <p lang="zh-CN">3. 一个 CI 脚本只运行 <code>colcon build &amp;&amp; colcon test</code>。有一个测试失败了，CI 会显示什么？</p><p lang="en">3. A CI script runs only <code>colcon build &amp;&amp; colcon test</code>. One test fails. What does CI show?</p>
+    <label><input type="radio" name="q3" value="a"> <span lang="zh-CN">绿色：<code>colcon test</code> 在测试失败时也返回 0，要加 <code>colcon test-result</code></span><span lang="en">Green: <code>colcon test</code> returns 0 even when a test fails; <code>colcon test-result</code> must be added</span></label>
+    <label><input type="radio" name="q3" value="b"> <span lang="zh-CN">红色：任何测试失败都会让 <code>colcon test</code> 返回非零</span><span lang="en">Red: any failing test makes <code>colcon test</code> return non-zero</span></label>
+    <label><input type="radio" name="q3" value="c"> <span lang="zh-CN">黄色：GitHub 会把它标成警告</span><span lang="en">Yellow: GitHub marks it as a warning</span></label>
+    <div class="why" hidden><span lang="zh-CN">本页实测：带着变异时 colcon test 的退出码是 0，colcon test-result 是 1。</span><span lang="en">Measured on this page: with the mutation in, colcon test exited with 0 and colcon test-result with 1.</span></div>
+  </div>
+  <div class="q" data-answer="b">
+    <p lang="zh-CN">4. 激光雷达驱动崩溃了，<code>scan</code> 不再更新。按 R5，<code>speed_guard</code> 应该怎么做？</p><p lang="en">4. The laser driver crashes and <code>scan</code> stops updating. Under R5, what should <code>speed_guard</code> do?</p>
+    <label><input type="radio" name="q4" value="a"> <span lang="zh-CN">继续用最后一帧数据限速，因为那是它最好的信息</span><span lang="en">Keep limiting with the last scan, since it is the best information it has</span></label>
+    <label><input type="radio" name="q4" value="b"> <span lang="zh-CN">超过 <code>scan_timeout</code> 后发布全零指令，并且限频打印警告</span><span lang="en">Past <code>scan_timeout</code>, publish an all-zero command and print a rate-limited warning</span></label>
+    <label><input type="radio" name="q4" value="c"> <span lang="zh-CN">退出进程，让 launch 重启它</span><span lang="en">Exit the process and let launch restart it</span></label>
+    <div class="why" hidden><span lang="zh-CN">最后一帧数据越来越旧，前面可能已经有人走进来了。看不见就不动，这就是失效安全；退出进程会让下游的底盘收不到任何指令，行为取决于底盘自己的超时，不可控。</span><span lang="en">The last scan gets older and older, and someone may have stepped in front since. Not moving while blind is the fail safe; exiting would leave the base downstream with no commands at all, and its behaviour would depend on its own timeout, which is out of your control.</span></div>
+  </div>
+  <button type="submit"><span lang="zh-CN">检查答案</span><span lang="en">Check answers</span></button>
+  <div class="result"></div>
+</form>
+
+  <h2 id="resources" lang="zh-CN">资料</h2><h2 id="resources-en" lang="en">Resources</h2>
+<p lang="zh-CN">全部可以免费阅读（下列网页于 2026-12-07 核对可以打开）。</p>
+<p lang="en">All free to read (the pages below were checked to load on 2026-12-07).</p>
+  <ul class="res">
+    <li><a href="https://docs.ros.org/en/jazzy/Tutorials/Intermediate/Testing/Testing-Main.html">ROS 2 Jazzy docs · Testing</a> <span class="lvl" lang="zh-CN">必读，gtest、pytest 和集成测试的官方教程（A、C 部分）</span><span class="lvl" lang="en">Required: the official tutorials for gtest, pytest and integration tests (Parts A and C)</span></li>
+    <li><a href="https://github.com/ros2/launch/tree/jazzy/launch_testing">ros2/launch · launch_testing README (jazzy)</a> <span class="lvl" lang="zh-CN">必读，<code>generate_test_description</code>、<code>ReadyToTest</code>、活动测试和关闭后测试（C 部分）</span><span class="lvl" lang="en">Required: <code>generate_test_description</code>, <code>ReadyToTest</code>, active and post-shutdown tests (Part C)</span></li>
+    <li><a href="https://docs.ros.org/en/jazzy/How-To-Guides/Using-ros2-param.html">ROS 2 Jazzy docs · Using ros2 param</a> <span class="lvl" lang="zh-CN">查手册，命令行读写参数（B 部分）</span><span class="lvl" lang="en">Reference: reading and writing parameters from the command line (Part B)</span></li>
+    <li><a href="https://docs.ros.org/en/jazzy/Concepts/Intermediate/About-Quality-of-Service-Settings.html">ROS 2 Jazzy docs · Quality of Service settings</a> <span class="lvl" lang="zh-CN">查手册，QoS 兼容性表（B 部分的常见错误）</span><span class="lvl" lang="en">Reference: the QoS compatibility table (Part B’s common mistake)</span></li>
+    <li><a href="https://github.com/ros-tooling/setup-ros">ros-tooling/setup-ros</a> <span class="lvl" lang="zh-CN">查手册，输入项和支持的系统（E 部分）</span><span class="lvl" lang="en">Reference: its inputs and supported systems (Part E)</span></li>
+    <li><a href="https://docs.docker.com/build/building/multi-stage/">Docker docs · Multi-stage builds</a> <span class="lvl" lang="zh-CN">必读，多阶段构建（D 部分）</span><span class="lvl" lang="en">Required: multi-stage builds (Part D)</span></li>
+    <li><a href="https://google.github.io/googletest/primer.html">GoogleTest Primer</a> <span class="lvl" lang="zh-CN">查手册，断言、<code>EXPECT_NEAR</code>（A 部分）</span><span class="lvl" lang="en">Reference: assertions, <code>EXPECT_NEAR</code> (Part A)</span></li>
+    <li><a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/ros2/practical-1-shippable-package/lab">lab/lg_speed_guard</a> <span class="lvl" lang="zh-CN">实战，本页的参考答案：软件包、Dockerfile、CI 工作流</span><span class="lvl" lang="en">Practical: this page’s reference solution: the package, the Dockerfile, the CI workflow</span></li>
+  </ul>
+
+  <nav class="pn">
+    <a href="../phase-7-tooling-testing-deployment/index.html"><span lang="zh-CN">← Phase 7 · 工具链、测试与部署</span><span lang="en">← Phase 7 · Tooling, Testing &amp; Deployment</span></a>
+    <a href="../index.html"><span lang="zh-CN">回到 ROS 2 总览（实战 2 筹备中）→</span><span lang="en">Back to the ROS 2 overview (Practical 2 is planned) →</span></a>
+  </nav>
+</div>
+<script src="../../../assets/diagram.js"></script>
+<script src="../../../assets/quiz.js"></script>
+<script src="../../../assets/rail.js" defer></script>
+<script src="../../../assets/code.js" defer></script>
+</body>
+</html>
