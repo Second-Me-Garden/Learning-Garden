@@ -168,16 +168,11 @@ jobs:
             echo "# $(clang++ --version | head -n 1)"; ./mm_portable_clang auto && ./mm_portable_clang neon
             echo '# g++ -O3'; g++ -std=c++20 -O3 -g mm_portable.cpp -o mm_portable_o3 && ./mm_portable_o3 auto && ./mm_portable_o3 neon
           } | tee ../out/p7-mm_portable.txt
-          # How many instructions each inner loop has, and whether the 16 accumulators stay in registers
-          for b in mm_portable mm_portable_clang; do
-            for f in tile_neon rows_auto; do
-              echo "## $b $f: fmla / ldr+ldp / str+stp / branches"
-              objdump -d --no-show-raw-insn -C "$b" | awk -v f="$f" '$0 ~ "<"f"\\(" {on=1; next} on && /^$/ {exit} on' > fn.s
-              printf '%s ' "$(grep -c fmla fn.s)" "$(grep -cE '\bld(r|p|1)' fn.s)" "$(grep -cE '\bst(r|p|1)' fn.s)" "$(grep -cE '\bb(\.|  |l?r? )|\bc[bt]n?z' fn.s)"; echo
-            done
-          done | tee ../out/p7-objdump.txt
-          objdump -d --no-show-raw-insn -C mm_portable | awk '/<tile_neon\(/ {on=1} on && /^$/ {exit} on' | head -120 > ../out/p7-tile_neon-gcc.s
-          objdump -d --no-show-raw-insn -C mm_portable_clang | awk '/<tile_neon\(/ {on=1} on && /^$/ {exit} on' | head -120 > ../out/p7-tile_neon-clang.s
+          # The inner loop of tile_neon as each compiler emitted it: are the 16 accumulators in registers?
+          for b in mm_portable mm_portable_clang mm_portable_o3; do
+            echo "## $b: tile_neon"
+            gdb -batch -ex 'disassemble tile_neon' "./$b" 2>/dev/null | grep -v '^Dump\|^End' | sed 's/^ *0x[0-9a-f]* <+\([0-9]*\)>:/+\1/' | head -140
+          done | tee ../out/p7-tile_neon.s
       - name: Phase 7 Lab B, step 1 on this machine
         if: matrix.os == 'ubuntu-24.04-arm'
         run: |
@@ -204,21 +199,35 @@ jobs:
       - name: Phase 7 Lab B, perf record, report and annotate
         if: matrix.os == 'ubuntu-24.04-arm'
         working-directory: lab
+        shell: bash +e +o pipefail {0}
         run: |
           {
           perf record -g -o auto.data ./mm_portable auto 2>&1
-          perf report -i auto.data --stdio --sort symbol 2>&1 | head -30
-          echo '$ perf annotate -i auto.data --stdio -s rows_auto | head -60'
-          perf annotate -i auto.data --stdio -s rows_auto 2>&1 | head -60 || true
-          echo '$ perf report -i auto.data --stdio --no-children --sort symbol | head -20'
-          perf report -i auto.data --stdio --no-children --sort symbol 2>&1 | grep -v '^$' | head -20
-          echo "$ perf annotate -i auto.data --stdio -s 'rows_auto(int, int)' | head -60"
-          perf annotate -i auto.data --stdio -s 'rows_auto(int, int)' 2>&1 | head -60 || true
+          echo '$ perf report -i auto.data --stdio --sort symbol | head -30'
+          perf report -i auto.data --stdio --sort symbol 2>/dev/null | head -30
+          echo '$ perf report -i auto.data --stdio --no-children --sort symbol | head -30'
+          perf report -i auto.data --stdio --no-children --sort symbol 2>/dev/null | head -30
+          for s in rows_auto 'rows_auto(int, int)' _ZL9rows_autoii; do
+            echo "$ perf annotate -i auto.data --stdio -s '$s' | head -60"
+            perf annotate -i auto.data --stdio -s "$s" 2>&1 | head -60
+          done
+          echo '$ perf annotate -i auto.data --stdio | head -60   (no symbol: the hottest one first)'
+          perf annotate -i auto.data --stdio 2>&1 | head -60
           perf record -g -o neon.data ./mm_portable neon 2>&1
-          perf report -i neon.data --stdio --no-children --sort symbol 2>&1 | grep -v '^$' | head -20
-          echo "$ perf annotate -i neon.data --stdio -s 'tile_neon(int, int)' | head -80"
-          perf annotate -i neon.data --stdio -s 'tile_neon(int, int)' 2>&1 | head -80 || true
+          echo '$ perf report -i neon.data --stdio --no-children --sort symbol | head -30'
+          perf report -i neon.data --stdio --no-children --sort symbol 2>/dev/null | head -30
+          echo '$ perf annotate -i neon.data --stdio | head -90'
+          perf annotate -i neon.data --stdio 2>&1 | head -90
           } | tee ../out/p7-perf-record.txt
+      - name: Phase 5 Lab B on arm64 Linux, fib_omp with LLVM's libomp (clang) beside GCC's libgomp
+        if: matrix.os == 'ubuntu-24.04-arm'
+        working-directory: lab
+        run: |
+          sudo apt-get install -y -q libomp-dev >/dev/null
+          clang -O2 -Wall -fopenmp fib_omp.c -o fib_omp_llvm
+          ldd fib_omp_llvm | grep -i omp
+          { for c in 35 30 25 20 15 10; do ./fib_omp_llvm 42 $c; done
+            echo '# libgomp again, same machine, same minute'; for c in 25 15 10; do ./fib_omp 42 $c; done; } | tee ../out/p5-fib_omp-libomp.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
