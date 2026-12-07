@@ -72,7 +72,8 @@ done
 echo "== ticket 2: lg_bank"
 run_limited 20 "$H/lg_bank.plain" 4 100000 > "$H/bank.plain.log" 2>&1; rc=$?
 [ $rc -eq 124 ] && pass "handed out: 4 threads hang (killed after 20 s)" || fail "handed out: exit $rc, no hang"
-run_limited 60 "$H/lg_bank.tsan" 1 1000 > "$H/bank.tsan.log" 2>&1
+# Deadlock detection is on by default in TSan on Linux; on macOS it has to be asked for.
+TSAN_OPTIONS="${TSAN_OPTIONS:-} detect_deadlocks=1" run_limited 60 "$H/lg_bank.tsan" 1 1000 > "$H/bank.tsan.log" 2>&1
 grep -q "lock-order-inversion" "$H/bank.tsan.log" \
   && pass "handed out: TSan reports a lock-order inversion with 1 thread" || fail "handed out: no lock-order report"
 for i in 1 2 3; do
@@ -101,11 +102,14 @@ for d in handed-out fixed; do
   echo "      $d: 1 thread $r1 M/s, $T threads $rT M/s"
   eval "r1_${d//-/_}=$r1 rT_${d//-/_}=$rT"
 done
-# Each thread does the same work, so perfect scaling gives T times the 1-thread rate.
-awk -v a="$rT_handed_out" -v b="$r1_handed_out" -v t="$T" 'BEGIN { exit !(a < b * t / 2) }' \
-  && pass "handed out: $T threads reach less than half of perfect scaling" || fail "handed out: scales well, no false sharing seen"
-awk -v a="$rT_fixed" -v b="$r1_fixed" -v t="$T" 'BEGIN { exit !(a >= b * t / 2) }' \
-  && pass "fixed: $T threads reach at least half of perfect scaling" || fail "fixed: still scales badly"
+# Each thread does the same work, so perfect scaling gives T times the 1-thread rate. Machines
+# with SMT (two hardware threads per core, as on GitHub's x86 runners) cannot reach that, so the
+# fixed program is compared with the handed-out one instead: at least 3 times its rate at T
+# threads, and faster than one thread alone.
+awk -v a="$rT_handed_out" -v b="$r1_handed_out" 'BEGIN { exit !(a < b) }' \
+  && pass "handed out: $T threads are slower together than 1 thread alone" || fail "handed out: no slowdown, no false sharing seen"
+awk -v a="$rT_fixed" -v h="$rT_handed_out" -v b="$r1_fixed" 'BEGIN { exit !(a >= 3 * h && a > b) }' \
+  && pass "fixed: $T threads are at least 3 times the handed-out rate and beat 1 thread" || fail "fixed: still scales badly"
 
 echo "== $fails failed check(s); logs in $work"
 exit $(( fails > 0 ))
