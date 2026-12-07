@@ -321,6 +321,8 @@ dmesg | grep 'lg_warm:'</pre>
 <p lang="en">Four tickets, in any order. Each comes with the command that reproduces it and with what “fixed” looks like; open the hints one level at a time when you are stuck. Reboot the VM before each ticket and run <code>mount -t debugfs none /sys/kernel/debug; cd /mnt/share</code> in the guest.</p>
 <p lang="zh-CN">每个修复的流程相同：在 <code>~/kernel-lab/range</code> 里改代码，重新编译并复制 <code>.ko</code>，重启客体，验证，然后提交。提交信息里加一行 <code>Fixes:</code>，指向你那个「as handed out」提交（12 位哈希加主题，格式见实战 1）。</p>
 <p lang="en">Every fix follows the same routine: change the code in <code>~/kernel-lab/range</code>, rebuild and copy the <code>.ko</code>, reboot the guest, verify, then commit. Add a <code>Fixes:</code> line to the message that points at your “as handed out” commit (12 characters of the hash plus the subject, in the format shown in Practical 1).</p>
+<p lang="zh-CN">每张工单在提示之后有一节「分步详解」，按步骤写出验证运行里的完整过程：怎么复现、真实报告、怎么读、根因、修复、修复后的输出，以及每一步怎么确认和常见错误。先自己做完或者实在卡住再展开。完整的补丁在 <a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/kernel-engineering/practical-2-debugging-range/lab/solutions">lab/solutions/</a>，用 <code>git am</code> 可以直接应用到你那个「as handed out」提交上。这些补丁是从另一个仓库导出的，所以没有 <code>Fixes:</code> 行；<code>checkpatch.pl --strict</code> 因此对第一个补丁给出一条警告（提交信息里引用了 <code>BUG: KASAN:</code> 却没有 <code>Fixes:</code>），加上这一行之后是 0 errors、0 warnings。</p>
+<p lang="en">After its hints, each ticket has a “Step-by-step walkthrough” of the checking run, step by step: how it was reproduced, the real report, how to read it, the root cause, the fix and the output with the fix, with how to confirm each step and the usual mistake. Open it when you are done or truly stuck. The full patches are in <a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/kernel-engineering/practical-2-debugging-range/lab/solutions">lab/solutions/</a>, and <code>git am</code> applies them on top of your “as handed out” commit. They were exported from a different repository and so carry no <code>Fixes:</code> line; <code>checkpatch.pl --strict</code> therefore gives one warning on the first patch (its message quotes <code>BUG: KASAN:</code> and has no <code>Fixes:</code>), and with that line added the result is 0 errors, 0 warnings.</p>
 <h3 lang="zh-CN">工单 1 · lg_session：警告刷屏，有时机器没反应</h3><h3 lang="en">Ticket 1 · lg_session: a flood of warnings, sometimes a dead machine</h3>
 <p lang="zh-CN"><code>lg_session</code> 给每次 <code>open()</code> 建一个会话，写入的字节数先记在会话里，由一个每 20 毫秒运行一次的工作项汇总进全局总数。</p>
 <p lang="en"><code>lg_session</code> creates a session for every <code>open()</code>. Bytes written are first counted in the session, and a work item that runs every 20 milliseconds folds them into the global total.</p>
@@ -343,127 +345,15 @@ dmesg | grep 'lg_warm:'</pre>
 <p lang="zh-CN"><code>struct lg_session</code> 里嵌着一个会自己重新排队的 <code>delayed_work</code>。读 <code>kernel/workqueue.c</code> 里 <code>cancel_delayed_work()</code> 和 <code>cancel_delayed_work_sync()</code> 上方的注释，想清楚对一个会自己重新排队的工作项，两者的差别意味着什么。</p>
 <p lang="en"><code>struct lg_session</code> embeds a <code>delayed_work</code> that re-queues itself. Read the comments above <code>cancel_delayed_work()</code> and <code>cancel_delayed_work_sync()</code> in <code>kernel/workqueue.c</code> and work out what their difference means for a work item that re-queues itself.</p>
 </details>
-<h3 lang="zh-CN">工单 2 · lg_route：两个命令一起卡住</h3><h3 lang="en">Ticket 2 · lg_route: two commands hang together</h3>
-<p lang="zh-CN"><code>lg_route</code> 通过 debugfs 提供三个文件：写 <code>config</code> 切换路由表并把计数清零，写 <code>lookup</code> 记一次命中或未命中，读 <code>stats</code> 得到表名和计数。</p>
-<p lang="en"><code>lg_route</code> offers three files through debugfs: writing <code>config</code> switches the routing table and resets the counters, writing <code>lookup</code> counts a hit or a miss, and reading <code>stats</code> returns the table name and the counters.</p>
-<pre data-lang="sh">insmod lg_route.ko
-echo 20 &gt; /proc/sys/kernel/hung_task_timeout_secs     # default: 120
-./stress-route.sh &amp;</pre>
-<p lang="zh-CN"><strong>修好的样子</strong>：脚本连跑三遍，每遍都以 <code>stress-route: done</code> 结束，日志干净，<code>rmmod lg_route</code> 成功。脚本要放到后台跑：没修的模块会让它永远不返回，你需要 shell 来查看现场。</p>
-<p lang="en"><strong>Fixed looks like this</strong>: three runs of the script each end with <code>stress-route: done</code>, the log is clean, and <code>rmmod lg_route</code> succeeds. Run the script in the background: with the module as handed out it never returns, and you need the shell to look at the scene.</p>
-<details class="hint">
-<summary><span lang="zh-CN">提示 1：有两份证据</span><span lang="en">Hint 1: there are two pieces of evidence</span></summary>
-<p lang="zh-CN">lockdep 的报告在脚本刚开始时就出现了，早于任何任务卡住。大约半分钟之后，hung task 检测再报告一次。<code>echo w &gt; /proc/sysrq-trigger</code> 可以随时列出卡住的任务。先读 lockdep 那份。</p>
-<p lang="en">The lockdep report appears right at the start of the script, before any task is stuck. About half a minute later the hung-task detector reports as well. <code>echo w &gt; /proc/sysrq-trigger</code> lists the stuck tasks at any time. Read the lockdep report first.</p>
-</details>
-<details class="hint">
-<summary><span lang="zh-CN">提示 2：lockdep 报告怎么读</span><span lang="en">Hint 2: reading the lockdep report</span></summary>
-<p lang="zh-CN">报告分三段：当前任务<strong>想拿</strong>哪把锁、<strong>已经拿着</strong>哪把锁（各带一个函数名和偏移）；然后是 <code>-&gt; #1</code> 和 <code>-&gt; #0</code> 两条依赖链，说明相反的顺序是在哪个函数里出现的；最后的 <code>CPU0 / CPU1</code> 表格把死锁的过程画了出来。把两个函数名抄下来，去源码里对照它们加锁的顺序。</p>
-<p lang="en">The report has three parts: which lock the current task <strong>wants</strong> and which it <strong>already holds</strong> (each with a function name and an offset); then two dependency chains, <code>-&gt; #1</code> and <code>-&gt; #0</code>, that say in which function the opposite order was taken; and finally a <code>CPU0 / CPU1</code> table that draws the deadlock. Write the two function names down and compare the order in which each takes the locks in the source.</p>
-</details>
-<details class="hint">
-<summary><span lang="zh-CN">提示 3：往哪个方向修</span><span lang="en">Hint 3: which way to fix it</span></summary>
-<p lang="zh-CN">验收标准 4 说统计行里的计数必须属于它旁边的表名，所以 <code>lg_stats_show()</code> 仍然要同时拿着两把锁，不能改成先放一把再拿另一把。剩下的自由度只有一个：顺序。</p>
-<p lang="en">Acceptance criterion 4 says the counters in a stats line must belong to the table named beside them, so <code>lg_stats_show()</code> still has to hold both locks at once; dropping one before taking the other is not allowed. That leaves one degree of freedom: the order.</p>
-</details>
-<h3 lang="zh-CN">工单 3 · lg_stats：序号总是少一些</h3><h3 lang="en">Ticket 3 · lg_stats: the sequence number always falls short</h3>
-<p lang="zh-CN"><code>lg_stats</code> 把每次 <code>write()</code> 当作一个包：分配下一个序号，保存包的内容，并累计包数和字节数。</p>
-<p lang="en"><code>lg_stats</code> treats every <code>write()</code> as one packet: it hands out the next sequence number, keeps a copy of the packet and counts packets and bytes.</p>
-<pre data-lang="sh">insmod lg_stats.ko
-./stress-stats.sh</pre>
-<p lang="zh-CN"><strong>修好的样子</strong>：脚本连跑三遍，每遍都打印 <code>stress-stats: packets 8000 bytes 128000 next_seq 8000</code>，日志干净，<code>rmmod lg_stats</code> 成功。这张工单在调试内核上<strong>没有任何工具报告</strong>，只有错的数字；想让工具指出相互竞争的两处访问，需要另编一个 KCSAN 内核（提示 2）。</p>
-<p lang="en"><strong>Fixed looks like this</strong>: three runs of the script each print <code>stress-stats: packets 8000 bytes 128000 next_seq 8000</code>, the log is clean, and <code>rmmod lg_stats</code> succeeds. On the debug kernel this ticket produces <strong>no report from any tool</strong>, only wrong numbers; to have a tool name the two accesses that race you need a second kernel, built with KCSAN (hint 2).</p>
-<details class="hint">
-<summary><span lang="zh-CN">提示 1：不用工具能走多远</span><span lang="en">Hint 1: how far you get without a tool</span></summary>
-<p lang="zh-CN"><code>lg_stats_write()</code> 只有十几行。对每个被读或被写的共享变量问一句：两个进程同时执行到这一行会怎样？特别注意「读出来」和「写回去」之间隔着什么。</p>
-<p lang="en"><code>lg_stats_write()</code> is a dozen lines long. For every shared variable it reads or writes, ask: what happens when two processes reach this line at the same time? Pay special attention to what lies between a value being read and being written back.</p>
-</details>
-<details class="hint">
-<summary><span lang="zh-CN">提示 2：编一个 KCSAN 内核</span><span lang="en">Hint 2: building a KCSAN kernel</span></summary>
-<p lang="zh-CN">KCSAN 不能和 KASAN 编在一起，在 arm64 上还要先打开 <code>EXPERT</code>。用另一个输出目录，模块也要针对它重新编：</p>
-<p lang="en">KCSAN cannot be combined with KASAN, and on arm64 it needs <code>EXPERT</code> first. Use another output directory, and rebuild the modules against it as well:</p>
-<pre data-lang="sh">make LLVM=1 ARCH=arm64 O=../build-kcsan defconfig
-./scripts/config --file ../build-kcsan/.config \
-    -e NET_9P -e NET_9P_VIRTIO -e 9P_FS -e EXPERT -e KCSAN -e DETECT_HUNG_TASK
-make LLVM=1 ARCH=arm64 O=../build-kcsan olddefconfig
-grep 'CONFIG_KCSAN=' ../build-kcsan/.config          # must print CONFIG_KCSAN=y
-make LLVM=1 ARCH=arm64 O=../build-kcsan -j"$(nproc)" Image
-make LLVM=1 ARCH=arm64 O=../build-kcsan modules_prepare
-cp ../build-kcsan/vmlinux.symvers ../build-kcsan/Module.symvers</pre>
-<p lang="zh-CN">KCSAN 也会报告内核其他地方的竞争，所以只看标题里带 <code>lg_stats</code> 的那些：<code>dmesg | grep -A30 "KCSAN: data-race in lg_stats"</code>。KCSAN 是抽样检测，跑一遍压力脚本可能一份报告都没有，这时再跑几遍。</p>
-<p lang="en">KCSAN also reports races elsewhere in the kernel, so look only at the reports whose title names <code>lg_stats</code>: <code>dmesg | grep -A30 "KCSAN: data-race in lg_stats"</code>. KCSAN samples, so one run of the stress script may produce no report at all; run it a few more times then.</p>
-</details>
-<details class="hint">
-<summary><span lang="zh-CN">提示 3：往哪个方向修</span><span lang="en">Hint 3: which way to fix it</span></summary>
-<p lang="zh-CN">把三个计数器改成原子变量并不够：序号是先读出来、隔了一次 <code>copy_from_user()</code> 之后才写回去的，中间这一段也必须不被打断。另外，<code>copy_from_user()</code> 可能睡眠，这决定了你能用哪一种锁。</p>
-<p lang="en">Turning the three counters into atomics is not enough: the sequence number is read, and written back only after a <code>copy_from_user()</code>, and that whole stretch must not be interleaved either. Also, <code>copy_from_user()</code> may sleep, which decides what kind of lock you can use.</p>
-</details>
-<h3 lang="zh-CN">工单 4 · lg_fw：可用内存越来越少</h3><h3 lang="en">Ticket 4 · lg_fw: less and less free memory</h3>
-<p lang="zh-CN"><code>lg_fw</code> 是一个固件槽：一次 <code>write()</code> 是一个镜像，开头是 8 字节的头（魔数 <code>LGFW</code> 和载荷长度）。头校验通过的镜像替换槽里原有的那个。</p>
-<p lang="en"><code>lg_fw</code> is a firmware slot: one <code>write()</code> is one image, starting with an 8-byte header (the magic <code>LGFW</code> and the payload length). An image whose header passes validation replaces the one in the slot.</p>
-<pre data-lang="sh">insmod lg_fw.ko
-./stress-fw.sh
-sleep 6; echo scan &gt; /sys/kernel/debug/kmemleak
-sleep 2; echo scan &gt; /sys/kernel/debug/kmemleak
-grep -c lg_fw_write /sys/kernel/debug/kmemleak</pre>
-<p lang="zh-CN"><strong>修好的样子</strong>：脚本打印的 <code>SUnreclaim</code> 增量在第 2 到第 5 轮之间不再持续上升，最后一行是 <code>stress-fw: image size 16, expected 16</code>；两次扫描之后 <code>grep -c</code> 打印 <code>0</code>；日志干净，<code>rmmod lg_fw</code> 成功。脚本要启动五千次 <code>dd</code>，在纯软件模拟下需要几分钟。</p>
-<p lang="en"><strong>Fixed looks like this</strong>: the growth of <code>SUnreclaim</code> that the script prints no longer keeps rising from round 2 to round 5, and the last line is <code>stress-fw: image size 16, expected 16</code>; after the two scans <code>grep -c</code> prints <code>0</code>; the log is clean and <code>rmmod lg_fw</code> succeeds. The script starts <code>dd</code> five thousand times, which takes a few minutes under pure software emulation.</p>
-<details class="hint">
-<summary><span lang="zh-CN">提示 1：为什么要看五轮</span><span lang="en">Hint 1: why five rounds</span></summary>
-<p lang="zh-CN">第 1 轮的增量在修好之后也很大（验证运行里是 26 MB 左右），所以单看一个数字分不出好坏。要看的是趋势：没修时每一轮都再涨 8 MB 左右，修好之后第 2 轮起基本不动。</p>
-<p lang="en">The growth in round 1 is large even with the fix (about 26 MB in the checking run), so a single number does not tell good from bad. What counts is the trend: as handed out, every round adds another 8 MB or so; with the fix, the figure hardly moves from round 2 on.</p>
-</details>
-<details class="hint">
-<summary><span lang="zh-CN">提示 2：kmemleak 的报告怎么读</span><span lang="en">Hint 2: reading the kmemleak report</span></summary>
-<p lang="zh-CN"><code>head -n 20 /sys/kernel/debug/kmemleak</code>。每个条目是一个没有人再指向的对象：大小、分配它的进程、以及<strong>分配时</strong>的调用栈。栈里第一个属于模块的函数是分配点，不是 bug 所在：泄漏的 bug 是「某条路径上少了一次释放」，要你顺着分配点往下读代码去找。</p>
-<p lang="en"><code>head -n 20 /sys/kernel/debug/kmemleak</code>. Every entry is an object that nothing points to any more: its size, the process that allocated it, and the stack <strong>at the allocation</strong>. The first module function in that stack is the allocation site, not the bug: a leak is “a free that is missing on some path”, and you find it by reading the code downwards from the allocation.</p>
-</details>
-<details class="hint">
-<summary><span lang="zh-CN">提示 3：往哪个方向修</span><span lang="en">Hint 3: which way to fix it</span></summary>
-<p lang="zh-CN">从 <code>kmalloc()</code> 那一行开始，列出函数的每一个出口，逐个回答：从这里返回时，<code>blob</code> 归谁？内核里处理这种情况的惯用写法是把所有失败路径汇到一个 <code>goto</code> 标签。</p>
-<p lang="en">Starting at the <code>kmalloc()</code> line, list every exit of the function and answer for each: when the function returns here, who owns <code>blob</code>? The kernel idiom for this is to send all failure paths through one <code>goto</code> label.</p>
-</details>
-
-  <h2 id="writeup" lang="zh-CN">怎么写</h2><h2 id="writeup-en" lang="en">Writing it up</h2>
-<p lang="zh-CN">每张工单一份事后分析，一页以内，和修复提交放在同一个仓库里。按这个模板写：</p>
-<p lang="en">One post-mortem per ticket, a page at most, in the same repository as the fix commits. Use this template:</p>
-<pre data-lang="text" data-file="postmortem-lg_session.md"># Post-mortem: &lt;module&gt;: &lt;one-line summary of the bug&gt;
-
-Ticket:   &lt;what the user reported, in their words&gt;
-Fix:      &lt;commit hash&gt; &lt;subject line&gt;
-Kernel:   v7.3.1, arm64, &lt;config options that mattered&gt;
-
-## Symptom
-What could be observed from outside, and how often.
-
-## Reproduction
-The exact commands. How long until it shows. What "reproduced" looks like.
-
-## Investigation
-Which tool, and why that one. What I ruled out first.
-The decisive lines of the report (quoted), and what each of them told me.
-
-## Root cause
-One sentence: which code breaks which rule.
-Then the sequence of events that leads from that code to the symptom.
-
-## Fix
-What the commit changes and why this restores the rule.
-What I considered and rejected, and why.
-
-## Verification
-Fresh boot, stress script three times, tool output, rmmod. Quote the output.
-
-## How it got in, and how to catch it earlier
-Which review question, test or debug option would have caught this before a user did.</pre>
-<p lang="zh-CN">写「Investigation」一节时不要省略走错的路。「我先怀疑定时器代码，因为标题行写的是它；看到 Freed by 栈之后才回到自己的模块」这样的句子，正是读者和面试官最想看到的。</p>
-<p lang="en">Do not leave the wrong turns out of the “Investigation” section. A sentence like “I first suspected the timer code because the title line names it, and came back to my own module only when I saw the Freed-by stack” is exactly what a reader, or an interviewer, wants to see.</p>
-
-  <h2 id="solutions" lang="zh-CN">参考解法</h2><h2 id="solutions-en" lang="en">Reference solutions</h2>
-<p lang="zh-CN">先自己做完再展开。每张工单给出验证运行里的真实报告、根因、修复和修复后的输出。完整的补丁在 <a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/kernel-engineering/practical-2-debugging-range/lab/solutions">lab/solutions/</a>，用 <code>git am</code> 可以直接应用到你那个「as handed out」提交上。这些补丁是从另一个仓库导出的，所以没有 <code>Fixes:</code> 行；<code>checkpatch.pl --strict</code> 因此对第一个补丁给出一条警告（提交信息里引用了 <code>BUG: KASAN:</code> 却没有 <code>Fixes:</code>），加上这一行之后是 0 errors、0 warnings。</p>
-<p lang="en">Open these after you have done the work yourself. For each ticket there is the real report from the checking run, the root cause, the fix and the output with the fix. The full patches are in <a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/kernel-engineering/practical-2-debugging-range/lab/solutions">lab/solutions/</a>, and <code>git am</code> applies them on top of your “as handed out” commit. They were exported from a different repository and so carry no <code>Fixes:</code> line; <code>checkpatch.pl --strict</code> therefore gives one warning on the first patch (its message quotes <code>BUG: KASAN:</code> and has no <code>Fixes:</code>), and with that line added the result is 0 errors, 0 warnings.</p>
-<details class="hint">
-<summary><span lang="zh-CN">工单 1 的参考解法：lg_session</span><span lang="en">Reference solution for ticket 1: lg_session</span></summary>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：工单 1 · lg_session</span><span lang="en">Step-by-step walkthrough: ticket 1 · lg_session</span></summary>
+<h4 lang="zh-CN">第 1 步 · 新启动，复现，只读第一份报告</h4><h4 lang="en">Step 1 · Fresh boot, reproduce, read only the first report</h4>
+<p lang="zh-CN"><strong>为什么</strong>：KASAN 对同一个问题只报告一次（热身里亲眼见过），后面几百条 <code>WARNING</code> 都是它的后果。所以从新启动开始，只看第一份。</p>
+<p lang="en"><strong>Why</strong>: KASAN reports a problem only once (you saw it in the warm-up), and the hundreds of <code>WARNING</code>s after it are consequences. So start from a fresh boot and read only the first report.</p>
+<pre data-lang="sh">mount -t debugfs none /sys/kernel/debug; cd /mnt/share
+insmod lg_session.ko
+./stress-session.sh
+dmesg | grep -n -m1 -A70 "BUG: KASAN"</pre>
 <p lang="zh-CN"><strong>报告</strong>（第一份，之后还有 200 条 <code>WARNING: kernel/workqueue.c:2432</code>，脚本照样算出正确的总数，随后是 <code>rcu: INFO: rcu_preempt detected stalls</code>，客体卡死）：</p>
 <p lang="en"><strong>The report</strong> (the first one; 200 lines of <code>WARNING: kernel/workqueue.c:2432</code> follow, the script still prints the right total, then comes <code>rcu: INFO: rcu_preempt detected stalls</code> and the guest hangs):</p>
 <pre data-lang="text">[   13.822546] BUG: KASAN: slab-use-after-free in enqueue_timer+0x9c/0x630
@@ -499,8 +389,14 @@ Which review question, test or debug option would have caught this before a user
 [   13.832811] Disabling lock debugging due to kernel taint
 [   13.834189] ------------[ cut here ]------------
 [   13.834554] WARNING: kernel/workqueue.c:2432 at __queue_work+0xafc/0x1060, CPU#1: stress-session./76</pre>
+<h4 lang="zh-CN">第 2 步 · 读三个调用栈：访问、分配、释放</h4><h4 lang="en">Step 2 · Read the three stacks: access, allocation, free</h4>
 <p lang="zh-CN"><strong>怎么读</strong>：被访问的是一个已经释放的 192 字节对象，分配它的是 <code>lg_session_open()</code>，释放它的是 <code>lg_session_release()</code>，所以它是一个会话。访问它的却是<strong>另一次</strong> <code>open()</code>：新会话把自己的定时器排进定时器轮，<code>enqueue_timer()</code> 往链表里已有的节点写了 8 字节，而那个节点是已释放会话里的定时器。也就是说，会话被释放时，它的定时器还挂在内核的链表上。</p>
 <p lang="en"><strong>Reading it</strong>: the object accessed is a freed 192-byte object that <code>lg_session_open()</code> allocated and <code>lg_session_release()</code> freed, so it is a session. The access comes from <strong>another</strong> <code>open()</code>: a new session queues its timer on the timer wheel, and <code>enqueue_timer()</code> writes 8 bytes into a node already on the list, which is the timer inside the freed session. In other words, the session was freed while its timer was still linked into a kernel list.</p>
+<p lang="zh-CN"><strong>怎么确认</strong>：你能用一句话说出：被访问的是哪种对象、谁分配、谁释放、访问它的是谁。</p>
+<p lang="en"><strong>How you know</strong>: You can say in one sentence what kind of object was accessed, who allocated it, who freed it, and who accessed it.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：从访问栈的栈顶 <code>enqueue_timer</code> 出发，去怀疑定时器代码。栈顶只是发现问题的地方；内核的定时器代码没有错，错的是把一个还挂在定时器轮上的对象释放掉的人。</p>
+<p lang="en"><strong>Common mistake</strong>: Starting from the top of the access stack, <code>enqueue_timer</code>, and suspecting the timer code. The top is only where the problem was noticed; the kernel’s timer code is fine, and the mistake belongs to whoever freed an object still linked into the timer wheel.</p>
+<h4 lang="zh-CN">第 3 步 · 再跑一次：什么会变，什么不变</h4><h4 lang="en">Step 3 · Run again: what changes and what does not</h4>
 <p lang="zh-CN"><strong>标题行会变，Freed by 不变。</strong>同一个模块的另一次运行里，报告是这样的，客体也没有卡死：</p>
 <p lang="en"><strong>The title line varies; the Freed-by stack does not.</strong> In another run of the same module the report looked like this, and the guest did not hang:</p>
 <pre data-lang="text">[   12.901554] BUG: KASAN: slab-use-after-free in __run_timer_base+0x2c8/0x5a8
@@ -516,8 +412,10 @@ Which review question, test or debug option would have caught this before a user
 [   12.906586]  lg_session_release+0x94/0xd8 [lg_session]</pre>
 <p lang="zh-CN">这一次是已释放会话的定时器到期，定时器软中断在空闲任务的上下文里碰到了它。两次运行里发现问题的位置、任务、之后的表现都不同，分配和释放的调用栈却完全一样。这就是先读 <code>Freed by</code> 的原因。</p>
 <p lang="en">This time the timer of a freed session expired, and the timer softirq touched it in the context of the idle task. The place of detection, the task and what happened afterwards differ between the two runs; the allocation and free stacks are identical. That is the reason for reading <code>Freed by</code> first.</p>
+<h4 lang="zh-CN">第 4 步 · 一句话写出根因</h4><h4 lang="en">Step 4 · Write the root cause in one sentence</h4>
 <p lang="zh-CN"><strong>根因</strong>：<code>lg_session_release()</code> 在释放会话之前没有停掉它里面那个会自己重新排队的 <code>delayed_work</code>。规则是：一个对象必须比它里面所有排着队的定时器和工作项活得更久。</p>
 <p lang="en"><strong>Root cause</strong>: <code>lg_session_release()</code> frees the session without stopping the self-re-queueing <code>delayed_work</code> inside it. The rule is: an object must outlive every timer and work item that is queued inside it.</p>
+<h4 lang="zh-CN">第 5 步 · 修复：先停掉工作项，再释放</h4><h4 lang="en">Step 5 · The fix: stop the work item, then free</h4>
 <pre data-lang="diff" data-file="lg_session.c">@@ -76,6 +76,13 @@ static int lg_session_release(struct inode *inode, struct file *file)
  {
  	struct lg_session *s = file-&gt;private_data;
@@ -534,14 +432,59 @@ Which review question, test or debug option would have caught this before a user
  	kfree(s);</pre>
 <p lang="zh-CN"><strong>为什么必须是 <code>_sync</code></strong>：<code>cancel_delayed_work()</code> 的注释写明，它返回时回调函数可能仍在运行。这里的回调在结尾会把自己重新排队，于是取消之后工作项又回到了队列里，接着 <code>kfree()</code>，问题原样保留，只是更难碰上。<code>cancel_delayed_work_sync()</code> 会等回调结束，并保证它返回时工作项不在队列里。</p>
 <p lang="en"><strong>Why it has to be <code>_sync</code></strong>: the comment on <code>cancel_delayed_work()</code> says the callback may still be running when it returns. The callback here re-queues itself at its end, so after the cancel the work is back on the queue, the <code>kfree()</code> follows, and the bug is exactly as before, only harder to hit. <code>cancel_delayed_work_sync()</code> waits for the callback and guarantees that the work is not queued when it returns.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：写成 <code>cancel_delayed_work()</code>。它让大多数运行看起来正常，问题却原样留着，只是更难复现；这正是背景 4 说的「让症状消失」。</p>
+<p lang="en"><strong>Common mistake</strong>: Writing <code>cancel_delayed_work()</code>. Most runs then look fine while the bug stays, only harder to reproduce: exactly the “making the symptom go away” of concept 4.</p>
+<h4 lang="zh-CN">第 6 步 · 新启动验证，然后提交</h4><h4 lang="en">Step 6 · Verify on a fresh boot, then commit</h4>
 <p lang="zh-CN"><strong>修复后</strong>（新启动，连跑三遍，然后 <code>rmmod</code>；日志里没有 <code>BUG:</code>、<code>WARNING:</code>、<code>INFO: task</code>）：</p>
 <p lang="en"><strong>With the fix</strong> (fresh boot, three runs, then <code>rmmod</code>; no <code>BUG:</code>, <code>WARNING:</code> or <code>INFO: task</code> in the log):</p>
 <pre data-lang="text">stress-session: this run added 3200 bytes, expected 3200
 stress-session: this run added 3200 bytes, expected 3200
 stress-session: this run added 3200 bytes, expected 3200</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：三行都是 <code>expected 3200</code>；<code>dmesg | grep -E "BUG:|WARNING:|INFO: task"</code> 没有输出；<code>rmmod lg_session</code> 之后再等一秒也没有新消息。</p>
+<p lang="en"><strong>How you know</strong>: All three lines say <code>expected 3200</code>; <code>dmesg | grep -E "BUG:|WARNING:|INFO: task"</code> prints nothing; a second after <code>rmmod lg_session</code> there is still nothing new.</p>
+<p lang="zh-CN">提交：主题写成「lg_session: 改了什么」，正文写为什么，最后加 <code>Fixes:</code> 行指向你的「as handed out」提交（格式见实战 1）。下面的命令只是格式示意，哈希和主题换成你自己的：</p>
+<p lang="en">Commit: the subject reads “lg_session: what changes”, the body says why, and a <code>Fixes:</code> line at the end points at your “as handed out” commit (format as in Practical 1). The command below only shows the format; use your own hash and subject:</p>
+<pre data-lang="sh">git commit -s -a
+# lg_session: &lt;what changes&gt;
+#
+# &lt;why: the rule that was broken, and how the change restores it&gt;
+#
+# Fixes: &lt;12-char hash&gt; ("&lt;subject of your as-handed-out commit&gt;")
+# Signed-off-by: Your Name &lt;you@example.org&gt;</pre>
+</details>
+<h3 lang="zh-CN">工单 2 · lg_route：两个命令一起卡住</h3><h3 lang="en">Ticket 2 · lg_route: two commands hang together</h3>
+<p lang="zh-CN"><code>lg_route</code> 通过 debugfs 提供三个文件：写 <code>config</code> 切换路由表并把计数清零，写 <code>lookup</code> 记一次命中或未命中，读 <code>stats</code> 得到表名和计数。</p>
+<p lang="en"><code>lg_route</code> offers three files through debugfs: writing <code>config</code> switches the routing table and resets the counters, writing <code>lookup</code> counts a hit or a miss, and reading <code>stats</code> returns the table name and the counters.</p>
+<pre data-lang="sh">insmod lg_route.ko
+echo 20 &gt; /proc/sys/kernel/hung_task_timeout_secs     # default: 120
+./stress-route.sh &amp;</pre>
+<p lang="zh-CN"><strong>修好的样子</strong>：脚本连跑三遍，每遍都以 <code>stress-route: done</code> 结束，日志干净，<code>rmmod lg_route</code> 成功。脚本要放到后台跑：没修的模块会让它永远不返回，你需要 shell 来查看现场。</p>
+<p lang="en"><strong>Fixed looks like this</strong>: three runs of the script each end with <code>stress-route: done</code>, the log is clean, and <code>rmmod lg_route</code> succeeds. Run the script in the background: with the module as handed out it never returns, and you need the shell to look at the scene.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：有两份证据</span><span lang="en">Hint 1: there are two pieces of evidence</span></summary>
+<p lang="zh-CN">lockdep 的报告在脚本刚开始时就出现了，早于任何任务卡住。大约半分钟之后，hung task 检测再报告一次。<code>echo w &gt; /proc/sysrq-trigger</code> 可以随时列出卡住的任务。先读 lockdep 那份。</p>
+<p lang="en">The lockdep report appears right at the start of the script, before any task is stuck. About half a minute later the hung-task detector reports as well. <code>echo w &gt; /proc/sysrq-trigger</code> lists the stuck tasks at any time. Read the lockdep report first.</p>
 </details>
 <details class="hint">
-<summary><span lang="zh-CN">工单 2 的参考解法：lg_route</span><span lang="en">Reference solution for ticket 2: lg_route</span></summary>
+<summary><span lang="zh-CN">提示 2：lockdep 报告怎么读</span><span lang="en">Hint 2: reading the lockdep report</span></summary>
+<p lang="zh-CN">报告分三段：当前任务<strong>想拿</strong>哪把锁、<strong>已经拿着</strong>哪把锁（各带一个函数名和偏移）；然后是 <code>-&gt; #1</code> 和 <code>-&gt; #0</code> 两条依赖链，说明相反的顺序是在哪个函数里出现的；最后的 <code>CPU0 / CPU1</code> 表格把死锁的过程画了出来。把两个函数名抄下来，去源码里对照它们加锁的顺序。</p>
+<p lang="en">The report has three parts: which lock the current task <strong>wants</strong> and which it <strong>already holds</strong> (each with a function name and an offset); then two dependency chains, <code>-&gt; #1</code> and <code>-&gt; #0</code>, that say in which function the opposite order was taken; and finally a <code>CPU0 / CPU1</code> table that draws the deadlock. Write the two function names down and compare the order in which each takes the locks in the source.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：往哪个方向修</span><span lang="en">Hint 3: which way to fix it</span></summary>
+<p lang="zh-CN">验收标准 4 说统计行里的计数必须属于它旁边的表名，所以 <code>lg_stats_show()</code> 仍然要同时拿着两把锁，不能改成先放一把再拿另一把。剩下的自由度只有一个：顺序。</p>
+<p lang="en">Acceptance criterion 4 says the counters in a stats line must belong to the table named beside them, so <code>lg_stats_show()</code> still has to hold both locks at once; dropping one before taking the other is not allowed. That leaves one degree of freedom: the order.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：工单 2 · lg_route</span><span lang="en">Step-by-step walkthrough: ticket 2 · lg_route</span></summary>
+<h4 lang="zh-CN">第 1 步 · 新启动，把脚本放到后台复现</h4><h4 lang="en">Step 1 · Fresh boot, reproduce with the script in the background</h4>
+<p lang="zh-CN"><strong>为什么</strong>：没修的模块会让脚本永远不返回，你需要 shell 来查看现场；hung task 的超时调短到 20 秒，第二份证据就不用等两分钟。</p>
+<p lang="en"><strong>Why</strong>: With the module as handed out the script never returns, and you need the shell to look at the scene; shortening the hung-task timeout to 20 seconds means the second piece of evidence arrives without a two-minute wait.</p>
+<pre data-lang="sh">mount -t debugfs none /sys/kernel/debug; cd /mnt/share
+insmod lg_route.ko
+echo 20 &gt; /proc/sys/kernel/hung_task_timeout_secs
+./stress-route.sh &amp;
+dmesg | grep -A40 "possible circular locking"</pre>
 <p lang="zh-CN"><strong>lockdep 的报告</strong>（脚本开始后不到一秒）：</p>
 <p lang="en"><strong>The lockdep report</strong> (less than a second into the script):</p>
 <pre data-lang="text">[   13.105409] WARNING: possible circular locking dependency detected
@@ -584,6 +527,9 @@ stress-session: this run added 3200 bytes, expected 3200</pre>
 [   13.114973]  *** DEADLOCK ***</pre>
 <p lang="zh-CN"><strong>怎么读</strong>：<code>cat</code> 在 <code>lg_stats_show()</code> 里拿着 <code>lg_stats_lock</code>，想再拿 <code>lg_cfg_lock</code>。依赖链 <code>#1</code> 说相反的顺序出现在 <code>lg_config_write()</code>：它先拿 <code>lg_cfg_lock</code>，再拿 <code>lg_stats_lock</code>。这时还没有任何任务卡住，lockdep 是从「两种顺序都出现过」推出来的。</p>
 <p lang="en"><strong>Reading it</strong>: <code>cat</code>, in <code>lg_stats_show()</code>, holds <code>lg_stats_lock</code> and wants <code>lg_cfg_lock</code>. Dependency chain <code>#1</code> says the opposite order was taken in <code>lg_config_write()</code>: <code>lg_cfg_lock</code> first, then <code>lg_stats_lock</code>. No task is stuck yet at this point; lockdep infers the problem from having seen both orders.</p>
+<p lang="zh-CN"><strong>怎么确认</strong>：你能写出两条加锁顺序：<code>lg_config_write()</code> 是 cfg 然后 stats，<code>lg_stats_show()</code> 是 stats 然后 cfg。</p>
+<p lang="en"><strong>How you know</strong>: You can write down both lock orders: <code>lg_config_write()</code> takes cfg then stats, <code>lg_stats_show()</code> takes stats then cfg.</p>
+<h4 lang="zh-CN">第 2 步 · 第二份证据：hung task 报告</h4><h4 lang="en">Step 2 · The second piece of evidence: the hung-task report</h4>
 <p lang="zh-CN"><strong>大约 30 秒后，hung task 检测的报告</strong>（<code>hung_task_timeout_secs</code> 设成了 20）：</p>
 <p lang="en"><strong>About 30 seconds later, the report of the hung-task detector</strong> (with <code>hung_task_timeout_secs</code> set to 20):</p>
 <pre data-lang="text">[   44.299250] INFO: task stress-route.sh:77 blocked for more than 21 seconds.
@@ -606,8 +552,10 @@ stress-session: this run added 3200 bytes, expected 3200</pre>
 [   44.306025] INFO: lockdep is turned off.</pre>
 <p lang="zh-CN">两个任务各自卡在一把互斥锁上，而那把锁正被对方拿着。<code>echo w &gt; /proc/sysrq-trigger</code> 显示同样的两个任务，状态都是 <code>D</code>。</p>
 <p lang="en">Each of the two tasks is stuck on a mutex that the other one holds. <code>echo w &gt; /proc/sysrq-trigger</code> shows the same two tasks, both in state <code>D</code>.</p>
+<h4 lang="zh-CN">第 3 步 · 一句话写出根因</h4><h4 lang="en">Step 3 · Write the root cause in one sentence</h4>
 <p lang="zh-CN"><strong>根因</strong>：<code>lg_config_write()</code> 和 <code>lg_stats_show()</code> 以相反的顺序获取同两把互斥锁。规则是：需要同时持有的几把锁，在所有代码路径上必须按同一个顺序获取。</p>
 <p lang="en"><strong>Root cause</strong>: <code>lg_config_write()</code> and <code>lg_stats_show()</code> take the same two mutexes in opposite orders. The rule is: locks that are held together must be taken in one order on every code path.</p>
+<h4 lang="zh-CN">第 4 步 · 修复：定一个顺序，写在锁旁边</h4><h4 lang="en">Step 4 · The fix: choose one order and write it next to the locks</h4>
 <pre data-lang="diff" data-file="lg_route.c">@@ -20,6 +20,7 @@
  #include &lt;linux/string.h&gt;
  #include &lt;linux/uaccess.h&gt;
@@ -631,11 +579,61 @@ stress-session: this run added 3200 bytes, expected 3200</pre>
 +	mutex_unlock(&amp;lg_cfg_lock);
  	return 0;
  }</pre>
+<h4 lang="zh-CN">第 5 步 · 新启动验证，然后提交</h4><h4 lang="en">Step 5 · Verify on a fresh boot, then commit</h4>
 <p lang="zh-CN">顺序写成了一行注释，放在锁的定义旁边：下一个要同时用这两把锁的人会先看到它。<strong>修复后</strong>，三遍都以 <code>stress-route: done</code> 结束，没有 lockdep 报告，也没有 hung task 报告。</p>
 <p lang="en">The order is now a one-line comment next to the lock definitions, where the next person who needs both locks sees it first. <strong>With the fix</strong>, all three runs end with <code>stress-route: done</code>, with no lockdep report and no hung-task report.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：在 <code>lg_stats_show()</code> 里先放掉一把锁再拿另一把。死锁没了，但统计行里的计数可能不属于旁边的表名，违反验收标准 4。</p>
+<p lang="en"><strong>Common mistake</strong>: Dropping one lock in <code>lg_stats_show()</code> before taking the other. The deadlock is gone, but the counters in a stats line may no longer belong to the table named beside them, which breaks acceptance criterion 4.</p>
+<p lang="zh-CN">提交：主题写成「lg_route: 改了什么」，正文写为什么，最后加 <code>Fixes:</code> 行指向你的「as handed out」提交（格式见实战 1）。下面的命令只是格式示意，哈希和主题换成你自己的：</p>
+<p lang="en">Commit: the subject reads “lg_route: what changes”, the body says why, and a <code>Fixes:</code> line at the end points at your “as handed out” commit (format as in Practical 1). The command below only shows the format; use your own hash and subject:</p>
+<pre data-lang="sh">git commit -s -a
+# lg_route: &lt;what changes&gt;
+#
+# &lt;why: the rule that was broken, and how the change restores it&gt;
+#
+# Fixes: &lt;12-char hash&gt; ("&lt;subject of your as-handed-out commit&gt;")
+# Signed-off-by: Your Name &lt;you@example.org&gt;</pre>
+</details>
+<h3 lang="zh-CN">工单 3 · lg_stats：序号总是少一些</h3><h3 lang="en">Ticket 3 · lg_stats: the sequence number always falls short</h3>
+<p lang="zh-CN"><code>lg_stats</code> 把每次 <code>write()</code> 当作一个包：分配下一个序号，保存包的内容，并累计包数和字节数。</p>
+<p lang="en"><code>lg_stats</code> treats every <code>write()</code> as one packet: it hands out the next sequence number, keeps a copy of the packet and counts packets and bytes.</p>
+<pre data-lang="sh">insmod lg_stats.ko
+./stress-stats.sh</pre>
+<p lang="zh-CN"><strong>修好的样子</strong>：脚本连跑三遍，每遍都打印 <code>stress-stats: packets 8000 bytes 128000 next_seq 8000</code>，日志干净，<code>rmmod lg_stats</code> 成功。这张工单在调试内核上<strong>没有任何工具报告</strong>，只有错的数字；想让工具指出相互竞争的两处访问，需要另编一个 KCSAN 内核（提示 2）。</p>
+<p lang="en"><strong>Fixed looks like this</strong>: three runs of the script each print <code>stress-stats: packets 8000 bytes 128000 next_seq 8000</code>, the log is clean, and <code>rmmod lg_stats</code> succeeds. On the debug kernel this ticket produces <strong>no report from any tool</strong>, only wrong numbers; to have a tool name the two accesses that race you need a second kernel, built with KCSAN (hint 2).</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：不用工具能走多远</span><span lang="en">Hint 1: how far you get without a tool</span></summary>
+<p lang="zh-CN"><code>lg_stats_write()</code> 只有十几行。对每个被读或被写的共享变量问一句：两个进程同时执行到这一行会怎样？特别注意「读出来」和「写回去」之间隔着什么。</p>
+<p lang="en"><code>lg_stats_write()</code> is a dozen lines long. For every shared variable it reads or writes, ask: what happens when two processes reach this line at the same time? Pay special attention to what lies between a value being read and being written back.</p>
 </details>
 <details class="hint">
-<summary><span lang="zh-CN">工单 3 的参考解法：lg_stats</span><span lang="en">Reference solution for ticket 3: lg_stats</span></summary>
+<summary><span lang="zh-CN">提示 2：编一个 KCSAN 内核</span><span lang="en">Hint 2: building a KCSAN kernel</span></summary>
+<p lang="zh-CN">KCSAN 不能和 KASAN 编在一起，在 arm64 上还要先打开 <code>EXPERT</code>。用另一个输出目录，模块也要针对它重新编：</p>
+<p lang="en">KCSAN cannot be combined with KASAN, and on arm64 it needs <code>EXPERT</code> first. Use another output directory, and rebuild the modules against it as well:</p>
+<pre data-lang="sh">make LLVM=1 ARCH=arm64 O=../build-kcsan defconfig
+./scripts/config --file ../build-kcsan/.config \
+    -e NET_9P -e NET_9P_VIRTIO -e 9P_FS -e EXPERT -e KCSAN -e DETECT_HUNG_TASK
+make LLVM=1 ARCH=arm64 O=../build-kcsan olddefconfig
+grep 'CONFIG_KCSAN=' ../build-kcsan/.config          # must print CONFIG_KCSAN=y
+make LLVM=1 ARCH=arm64 O=../build-kcsan -j"$(nproc)" Image
+make LLVM=1 ARCH=arm64 O=../build-kcsan modules_prepare
+cp ../build-kcsan/vmlinux.symvers ../build-kcsan/Module.symvers</pre>
+<p lang="zh-CN">KCSAN 也会报告内核其他地方的竞争，所以只看标题里带 <code>lg_stats</code> 的那些：<code>dmesg | grep -A30 "KCSAN: data-race in lg_stats"</code>。KCSAN 是抽样检测，跑一遍压力脚本可能一份报告都没有，这时再跑几遍。</p>
+<p lang="en">KCSAN also reports races elsewhere in the kernel, so look only at the reports whose title names <code>lg_stats</code>: <code>dmesg | grep -A30 "KCSAN: data-race in lg_stats"</code>. KCSAN samples, so one run of the stress script may produce no report at all; run it a few more times then.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：往哪个方向修</span><span lang="en">Hint 3: which way to fix it</span></summary>
+<p lang="zh-CN">把三个计数器改成原子变量并不够：序号是先读出来、隔了一次 <code>copy_from_user()</code> 之后才写回去的，中间这一段也必须不被打断。另外，<code>copy_from_user()</code> 可能睡眠，这决定了你能用哪一种锁。</p>
+<p lang="en">Turning the three counters into atomics is not enough: the sequence number is read, and written back only after a <code>copy_from_user()</code>, and that whole stretch must not be interleaved either. Also, <code>copy_from_user()</code> may sleep, which decides what kind of lock you can use.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：工单 3 · lg_stats</span><span lang="en">Step-by-step walkthrough: ticket 3 · lg_stats</span></summary>
+<h4 lang="zh-CN">第 1 步 · 复现：只有数字不对</h4><h4 lang="en">Step 1 · Reproduce: only the numbers are wrong</h4>
+<p lang="zh-CN"><strong>为什么</strong>：调试内核上这张工单没有任何报告，先确认症状本身稳定可见，后面才知道修复有没有用。</p>
+<p lang="en"><strong>Why</strong>: On the debug kernel this ticket gives no report at all; first confirm that the symptom itself shows reliably, so that you can tell later whether the fix works.</p>
+<pre data-lang="sh">mount -t debugfs none /sys/kernel/debug; cd /mnt/share
+insmod lg_stats.ko
+./stress-stats.sh</pre>
 <p lang="zh-CN"><strong>症状</strong>（调试内核，两次不同的启动；KASAN、lockdep、kmemleak 都没有任何报告）：</p>
 <p lang="en"><strong>The symptom</strong> (debug kernel, two different boots; no report from KASAN, lockdep or kmemleak):</p>
 <pre data-lang="text">stress-stats: packets 8000 bytes 128000 next_seq 7893
@@ -645,6 +643,9 @@ stress-stats: packets 7999 bytes 127984 next_seq 7824
 stress-stats: expected packets 8000 bytes 128000 next_seq 8000</pre>
 <p lang="zh-CN"><code>next_seq</code> 每次都少一百多；第二次连 <code>packets</code> 和 <code>bytes</code> 也各丢了一次更新。</p>
 <p lang="en"><code>next_seq</code> is short by more than a hundred each time; in the second run <code>packets</code> and <code>bytes</code> lost one update each as well.</p>
+<h4 lang="zh-CN">第 2 步 · 换 KCSAN 内核，让工具指出竞争的两处访问</h4><h4 lang="en">Step 2 · Switch to the KCSAN kernel and let it name the two racing accesses</h4>
+<p lang="zh-CN">按提示 2 编好 KCSAN 内核和模块，用它启动，再跑同一个脚本，然后 <code>dmesg | grep -A30 "KCSAN: data-race in lg_stats"</code>。</p>
+<p lang="en">Build the KCSAN kernel and modules as in hint 2, boot it, run the same script, then <code>dmesg | grep -A30 "KCSAN: data-race in lg_stats"</code>.</p>
 <p lang="zh-CN"><strong>KCSAN 的报告</strong>（另一个内核，2026-11-21 在 GitHub 的构建机上编译和运行；启动时打印 <code>kcsan: enabled early</code>）：这一次启动里的第二份报告，以及压力脚本随后打印的结果：</p>
 <p lang="en"><strong>The KCSAN report</strong> (a second kernel, built and run on a GitHub build machine on 2026-11-21; it prints <code>kcsan: enabled early</code> at boot). This is the second report of that boot, followed by what the stress script then printed:</p>
 <pre data-lang="text">[    3.010646] ==================================================================
@@ -689,8 +690,12 @@ stress-stats: expected packets 8000 bytes 128000 next_seq 8000</pre>
 <p lang="en">The same boot printed one more report less than 0.1 s earlier, with <code>write to 0xffff80007b052020 of 16 bytes</code> on both sides, at <code>lg_stats_write+0xb8</code>. That address is 0x10 above the first one; in the structure <code>bytes</code> sits at offset 0x10 and <code>last</code> at offset 0x20, and 16 bytes is one packet: two writers were copying into <code>lg_st.last</code> at the same time. The offset resolves to <code>lg_stats.c:34</code>, the <code>copy_from_user()</code> line.</p>
 <p lang="zh-CN">有两点要记住。第一，两份报告都没有提到丢得最多的 <code>next_seq</code>。KCSAN 只抽查一部分访问，这个内核启动时自己也打印了 <code>kcsan: non-strict mode configured - use CONFIG_KCSAN_STRICT=y to see all data races</code>。报告告诉你的是「这个结构体没有被保护」，不是一份完整的竞争清单。第二，没有报告不等于没有竞争：同一个内核在 GitHub 上的前一次运行里，脚本照样丢了更新（<code>packets 7941 bytes 127904 next_seq 7886</code>），KCSAN 却一份报告也没有打印。一遍没有报告时，把压力脚本再跑几遍。</p>
 <p lang="en">Two things to remember. First, neither report mentions <code>next_seq</code>, the counter that loses the most. KCSAN watches a sample of the accesses, and this kernel says so itself at boot: <code>kcsan: non-strict mode configured - use CONFIG_KCSAN_STRICT=y to see all data races</code>. What a report tells you is that this structure is unprotected; it is not a complete list of the races. Second, no report does not mean no race: in the previous run of the same kernel on GitHub the script lost updates all the same (<code>packets 7941 bytes 127904 next_seq 7886</code>) and KCSAN printed no report at all. When one run gives no report, run the stress script a few more times.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：跑一遍没有报告就认定没有竞争。KCSAN 是抽样的，上面那次没有报告的运行照样丢了更新。</p>
+<p lang="en"><strong>Common mistake</strong>: Concluding there is no race after one run without a report. KCSAN samples, and the run above that gave no report lost updates all the same.</p>
+<h4 lang="zh-CN">第 3 步 · 一句话写出根因</h4><h4 lang="en">Step 3 · Write the root cause in one sentence</h4>
 <p lang="zh-CN"><strong>根因</strong>：<code>lg_stats_write()</code> 不加任何锁就读写共享的 <code>lg_st</code>。<code>next_seq</code> 是先读出来，隔着一次 <code>copy_from_user()</code> 之后才写回 <code>seq + 1</code>，两个写入方读到同一个值，就只加了一次；<code>bytes += n</code> 和 <code>packets++</code> 同样是「读、改、写」三步，只是窗口小得多。规则是：一块共享数据的每一次访问都要拿着保护它的那把锁。</p>
 <p lang="en"><strong>Root cause</strong>: <code>lg_stats_write()</code> reads and writes the shared <code>lg_st</code> with no lock at all. <code>next_seq</code> is read, and <code>seq + 1</code> is written back only after a <code>copy_from_user()</code>; two writers that read the same value add one between them. <code>bytes += n</code> and <code>packets++</code> are read-modify-write sequences too, with a much smaller window. The rule is: every access to shared data holds the lock that protects it.</p>
+<h4 lang="zh-CN">第 4 步 · 修复：一把互斥锁包住整个读改写</h4><h4 lang="en">Step 4 · The fix: one mutex around the whole read-modify-write</h4>
 <pre data-lang="diff" data-file="lg_stats.c">@@ -23,21 +24,28 @@ static struct {
  	u8 last[LG_PKT_MAX];
  } lg_st;
@@ -725,9 +730,53 @@ stress-stats: expected packets 8000 bytes 128000 next_seq 8000</pre>
 <p lang="en">The patch also makes <code>lg_stats_read()</code> read the three counters under the same lock, so that the line it prints is consistent. It is a mutex and not a spinlock because the <code>copy_from_user()</code> inside the critical section may sleep, and sleeping with a spinlock held is not allowed (<code>DEBUG_ATOMIC_SLEEP</code> in the debug kernel reports that mistake). <strong>With the fix</strong>:</p>
 <pre data-lang="text">stress-stats: packets 8000 bytes 128000 next_seq 8000
 stress-stats: expected packets 8000 bytes 128000 next_seq 8000</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：三遍都是 <code>packets 8000 bytes 128000 next_seq 8000</code>，在调试内核和 KCSAN 内核上都一样，KCSAN 不再报告 <code>lg_stats</code>。</p>
+<p lang="en"><strong>How you know</strong>: All three runs print <code>packets 8000 bytes 128000 next_seq 8000</code>, on the debug kernel and the KCSAN kernel alike, and KCSAN no longer reports <code>lg_stats</code>.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：只把三个计数器改成 <code>atomic64_t</code>。每个加法单独是原子的，但「读出 <code>next_seq</code>，拷贝，再写回」这一段仍然会被插进来；或者用自旋锁，拿着它调用会睡眠的 <code>copy_from_user()</code>。</p>
+<p lang="en"><strong>Common mistake</strong>: Only turning the three counters into <code>atomic64_t</code>. Each addition becomes atomic, but “read <code>next_seq</code>, copy, write back” can still be interleaved; or using a spinlock and calling <code>copy_from_user()</code>, which may sleep, while holding it.</p>
+<p lang="zh-CN">提交：主题写成「lg_stats: 改了什么」，正文写为什么，最后加 <code>Fixes:</code> 行指向你的「as handed out」提交（格式见实战 1）。下面的命令只是格式示意，哈希和主题换成你自己的：</p>
+<p lang="en">Commit: the subject reads “lg_stats: what changes”, the body says why, and a <code>Fixes:</code> line at the end points at your “as handed out” commit (format as in Practical 1). The command below only shows the format; use your own hash and subject:</p>
+<pre data-lang="sh">git commit -s -a
+# lg_stats: &lt;what changes&gt;
+#
+# &lt;why: the rule that was broken, and how the change restores it&gt;
+#
+# Fixes: &lt;12-char hash&gt; ("&lt;subject of your as-handed-out commit&gt;")
+# Signed-off-by: Your Name &lt;you@example.org&gt;</pre>
+</details>
+<h3 lang="zh-CN">工单 4 · lg_fw：可用内存越来越少</h3><h3 lang="en">Ticket 4 · lg_fw: less and less free memory</h3>
+<p lang="zh-CN"><code>lg_fw</code> 是一个固件槽：一次 <code>write()</code> 是一个镜像，开头是 8 字节的头（魔数 <code>LGFW</code> 和载荷长度）。头校验通过的镜像替换槽里原有的那个。</p>
+<p lang="en"><code>lg_fw</code> is a firmware slot: one <code>write()</code> is one image, starting with an 8-byte header (the magic <code>LGFW</code> and the payload length). An image whose header passes validation replaces the one in the slot.</p>
+<pre data-lang="sh">insmod lg_fw.ko
+./stress-fw.sh
+sleep 6; echo scan &gt; /sys/kernel/debug/kmemleak
+sleep 2; echo scan &gt; /sys/kernel/debug/kmemleak
+grep -c lg_fw_write /sys/kernel/debug/kmemleak</pre>
+<p lang="zh-CN"><strong>修好的样子</strong>：脚本打印的 <code>SUnreclaim</code> 增量在第 2 到第 5 轮之间不再持续上升，最后一行是 <code>stress-fw: image size 16, expected 16</code>；两次扫描之后 <code>grep -c</code> 打印 <code>0</code>；日志干净，<code>rmmod lg_fw</code> 成功。脚本要启动五千次 <code>dd</code>，在纯软件模拟下需要几分钟。</p>
+<p lang="en"><strong>Fixed looks like this</strong>: the growth of <code>SUnreclaim</code> that the script prints no longer keeps rising from round 2 to round 5, and the last line is <code>stress-fw: image size 16, expected 16</code>; after the two scans <code>grep -c</code> prints <code>0</code>; the log is clean and <code>rmmod lg_fw</code> succeeds. The script starts <code>dd</code> five thousand times, which takes a few minutes under pure software emulation.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：为什么要看五轮</span><span lang="en">Hint 1: why five rounds</span></summary>
+<p lang="zh-CN">第 1 轮的增量在修好之后也很大（验证运行里是 26 MB 左右），所以单看一个数字分不出好坏。要看的是趋势：没修时每一轮都再涨 8 MB 左右，修好之后第 2 轮起基本不动。</p>
+<p lang="en">The growth in round 1 is large even with the fix (about 26 MB in the checking run), so a single number does not tell good from bad. What counts is the trend: as handed out, every round adds another 8 MB or so; with the fix, the figure hardly moves from round 2 on.</p>
 </details>
 <details class="hint">
-<summary><span lang="zh-CN">工单 4 的参考解法：lg_fw</span><span lang="en">Reference solution for ticket 4: lg_fw</span></summary>
+<summary><span lang="zh-CN">提示 2：kmemleak 的报告怎么读</span><span lang="en">Hint 2: reading the kmemleak report</span></summary>
+<p lang="zh-CN"><code>head -n 20 /sys/kernel/debug/kmemleak</code>。每个条目是一个没有人再指向的对象：大小、分配它的进程、以及<strong>分配时</strong>的调用栈。栈里第一个属于模块的函数是分配点，不是 bug 所在：泄漏的 bug 是「某条路径上少了一次释放」，要你顺着分配点往下读代码去找。</p>
+<p lang="en"><code>head -n 20 /sys/kernel/debug/kmemleak</code>. Every entry is an object that nothing points to any more: its size, the process that allocated it, and the stack <strong>at the allocation</strong>. The first module function in that stack is the allocation site, not the bug: a leak is “a free that is missing on some path”, and you find it by reading the code downwards from the allocation.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：往哪个方向修</span><span lang="en">Hint 3: which way to fix it</span></summary>
+<p lang="zh-CN">从 <code>kmalloc()</code> 那一行开始，列出函数的每一个出口，逐个回答：从这里返回时，<code>blob</code> 归谁？内核里处理这种情况的惯用写法是把所有失败路径汇到一个 <code>goto</code> 标签。</p>
+<p lang="en">Starting at the <code>kmalloc()</code> line, list every exit of the function and answer for each: when the function returns here, who owns <code>blob</code>? The kernel idiom for this is to send all failure paths through one <code>goto</code> label.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：工单 4 · lg_fw</span><span lang="en">Step-by-step walkthrough: ticket 4 · lg_fw</span></summary>
+<h4 lang="zh-CN">第 1 步 · 复现：看五轮的趋势</h4><h4 lang="en">Step 1 · Reproduce: watch the trend over five rounds</h4>
+<p lang="zh-CN"><strong>为什么</strong>：泄漏不会让任何东西立刻出错，只会让一个数字慢慢变大。单看一轮分不出好坏（提示 1），要看趋势。</p>
+<p lang="en"><strong>Why</strong>: A leak breaks nothing at once; it only makes a number grow slowly. One round tells nothing (hint 1); the trend does.</p>
+<pre data-lang="sh">mount -t debugfs none /sys/kernel/debug; cd /mnt/share
+insmod lg_fw.ko
+./stress-fw.sh</pre>
 <p lang="zh-CN"><strong>症状</strong>（压力脚本的输出）：</p>
 <p lang="en"><strong>The symptom</strong> (output of the stress script):</p>
 <pre data-lang="text">stress-fw: round 1, SUnreclaim grew 35164 kB since the start
@@ -736,6 +785,11 @@ stress-fw: round 3, SUnreclaim grew 53080 kB since the start
 stress-fw: round 4, SUnreclaim grew 61324 kB since the start
 stress-fw: round 5, SUnreclaim grew 68556 kB since the start
 stress-fw: image size 16, expected 16</pre>
+<h4 lang="zh-CN">第 2 步 · 让 kmemleak 指出分配点</h4><h4 lang="en">Step 2 · Let kmemleak name the allocation site</h4>
+<pre data-lang="sh">sleep 6; echo scan &gt; /sys/kernel/debug/kmemleak
+sleep 2; echo scan &gt; /sys/kernel/debug/kmemleak
+grep -c lg_fw_write /sys/kernel/debug/kmemleak
+head -n 20 /sys/kernel/debug/kmemleak</pre>
 <p lang="zh-CN"><strong>kmemleak</strong>（两次扫描的内核消息，然后是 <code>/sys/kernel/debug/kmemleak</code> 的第一个条目；<code>grep -c lg_fw_write</code> 数出 4994 个）：</p>
 <p lang="en"><strong>kmemleak</strong> (the kernel messages of the two scans, then the first entry of <code>/sys/kernel/debug/kmemleak</code>; <code>grep -c lg_fw_write</code> counts 4994):</p>
 <pre data-lang="text">[  172.420486] kmemleak: 2248 new suspected memory leaks (see /sys/kernel/debug/kmemleak)
@@ -755,8 +809,10 @@ unreferenced object 0xffff000012362000 (size 4096):
 ...</pre>
 <p lang="zh-CN"><strong>怎么读</strong>：泄漏的对象都是 4096 字节，都由 <code>dd</code> 进程在 <code>lg_fw_write+0x54</code> 处分配，按背景 3 的办法换算是 <code>lg_fw.c</code> 第 39 行的 <code>kmalloc()</code>。脚本一共写了 5000 个坏镜像，kmemleak 找到 4994 个，数量级对得上：每个被拒绝的镜像泄漏一个缓冲区。从第 39 行往下读，两处头校验失败时直接 <code>return -EINVAL</code>，没有释放 <code>blob</code>。</p>
 <p lang="en"><strong>Reading it</strong>: every leaked object is 4096 bytes and was allocated by a <code>dd</code> process at <code>lg_fw_write+0x54</code>, which the method of concept 3 turns into the <code>kmalloc()</code> on line 39 of <code>lg_fw.c</code>. The script wrote 5000 bad images and kmemleak found 4994, which matches in magnitude: every rejected image leaks one buffer. Reading down from line 39, the two header checks <code>return -EINVAL</code> directly, without freeing <code>blob</code>.</p>
+<h4 lang="zh-CN">第 3 步 · 一句话写出根因</h4><h4 lang="en">Step 3 · Write the root cause in one sentence</h4>
 <p lang="zh-CN"><strong>根因</strong>：<code>lg_fw_write()</code> 的两条校验失败路径没有释放已经分配的缓冲区。规则是：函数的每一个出口都要对它分配的东西有交代，要么释放，要么交给别人。</p>
 <p lang="en"><strong>Root cause</strong>: the two validation-failure paths of <code>lg_fw_write()</code> do not free the buffer that was allocated. The rule is: every exit of a function accounts for what the function allocated, by freeing it or by handing it to someone.</p>
+<h4 lang="zh-CN">第 4 步 · 修复：所有失败路径汇到一个标签</h4><h4 lang="en">Step 4 · The fix: send every failure path through one label</h4>
 <pre data-lang="diff" data-file="lg_fw.c">@@ -41,15 +42,16 @@ static ssize_t lg_fw_write(struct file *file, const char __user *buf,
  		return -ENOMEM;
 
@@ -789,6 +845,7 @@ unreferenced object 0xffff000012362000 (size 4096):
 +	kfree(blob);
 +	return ret;
  }</pre>
+<h4 lang="zh-CN">第 5 步 · 新启动验证，然后提交</h4><h4 lang="en">Step 5 · Verify on a fresh boot, then commit</h4>
 <p lang="zh-CN"><strong>修复后</strong>（<code>grep -c lg_fw_write</code> 打印 <code>0</code>）：</p>
 <p lang="en"><strong>With the fix</strong> (<code>grep -c lg_fw_write</code> prints <code>0</code>):</p>
 <pre data-lang="text">stress-fw: round 1, SUnreclaim grew 26180 kB since the start
@@ -799,7 +856,56 @@ stress-fw: round 5, SUnreclaim grew 26940 kB since the start
 stress-fw: image size 16, expected 16</pre>
 <p lang="zh-CN">第 1 轮仍然涨了 26 MB 左右，之后停住。这部分增长在修复前后都有，不是模块泄漏的；这一页没有去查它的来源。</p>
 <p lang="en">Round 1 still grows by about 26 MB and then the figure stays put. That growth is there with and without the fix and is not leaked by the module; this page did not track down where it comes from.</p>
+<p lang="zh-CN"><strong>怎么确认</strong>：第 2 到第 5 轮的增量不再上升，最后一行 <code>image size 16, expected 16</code>，两次扫描后 <code>grep -c</code> 是 <code>0</code>。</p>
+<p lang="en"><strong>How you know</strong>: The growth no longer rises from round 2 to 5, the last line reads <code>image size 16, expected 16</code>, and after two scans <code>grep -c</code> prints <code>0</code>.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：只在第一条失败路径上加 <code>kfree()</code>，漏掉第二条。kmemleak 的数量会变小但不为零；列出函数的每一个出口逐个核对，才不会漏。</p>
+<p lang="en"><strong>Common mistake</strong>: Adding <code>kfree()</code> to the first failure path only and missing the second. The kmemleak count drops but not to zero; listing every exit of the function and checking each is how nothing is missed.</p>
+<p lang="zh-CN">提交：主题写成「lg_fw: 改了什么」，正文写为什么，最后加 <code>Fixes:</code> 行指向你的「as handed out」提交（格式见实战 1）。下面的命令只是格式示意，哈希和主题换成你自己的：</p>
+<p lang="en">Commit: the subject reads “lg_fw: what changes”, the body says why, and a <code>Fixes:</code> line at the end points at your “as handed out” commit (format as in Practical 1). The command below only shows the format; use your own hash and subject:</p>
+<pre data-lang="sh">git commit -s -a
+# lg_fw: &lt;what changes&gt;
+#
+# &lt;why: the rule that was broken, and how the change restores it&gt;
+#
+# Fixes: &lt;12-char hash&gt; ("&lt;subject of your as-handed-out commit&gt;")
+# Signed-off-by: Your Name &lt;you@example.org&gt;</pre>
 </details>
+
+  <h2 id="writeup" lang="zh-CN">怎么写</h2><h2 id="writeup-en" lang="en">Writing it up</h2>
+<p lang="zh-CN">每张工单一份事后分析，一页以内，和修复提交放在同一个仓库里。按这个模板写：</p>
+<p lang="en">One post-mortem per ticket, a page at most, in the same repository as the fix commits. Use this template:</p>
+<pre data-lang="text" data-file="postmortem-lg_session.md"># Post-mortem: &lt;module&gt;: &lt;one-line summary of the bug&gt;
+
+Ticket:   &lt;what the user reported, in their words&gt;
+Fix:      &lt;commit hash&gt; &lt;subject line&gt;
+Kernel:   v7.3.1, arm64, &lt;config options that mattered&gt;
+
+## Symptom
+What could be observed from outside, and how often.
+
+## Reproduction
+The exact commands. How long until it shows. What "reproduced" looks like.
+
+## Investigation
+Which tool, and why that one. What I ruled out first.
+The decisive lines of the report (quoted), and what each of them told me.
+
+## Root cause
+One sentence: which code breaks which rule.
+Then the sequence of events that leads from that code to the symptom.
+
+## Fix
+What the commit changes and why this restores the rule.
+What I considered and rejected, and why.
+
+## Verification
+Fresh boot, stress script three times, tool output, rmmod. Quote the output.
+
+## How it got in, and how to catch it earlier
+Which review question, test or debug option would have caught this before a user did.</pre>
+<p lang="zh-CN">写「Investigation」一节时不要省略走错的路。「我先怀疑定时器代码，因为标题行写的是它；看到 Freed by 栈之后才回到自己的模块」这样的句子，正是读者和面试官最想看到的。</p>
+<p lang="en">Do not leave the wrong turns out of the “Investigation” section. A sentence like “I first suspected the timer code because the title line names it, and came back to my own module only when I saw the Freed-by stack” is exactly what a reader, or an interviewer, wants to see.</p>
+
 
   <h2 id="quiz" lang="zh-CN">自测</h2><h2 id="quiz-en" lang="en">Self-check</h2>
 <form class="quiz" data-quiz="kernel/practical-2">
