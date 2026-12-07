@@ -30,8 +30,13 @@ if(BUILD_TESTING)
   ament_add_gtest(test_speed_limit test/test_speed_limit.cpp)
   target_link_libraries(test_speed_limit speed_limit)
 
+  # Each launch test gets a ROS_DOMAIN_ID of its own, so that no other node on the
+  # machine (a forgotten speed_guard, a parallel test) can talk to it.
+  find_package(ament_cmake_ros REQUIRED)
   find_package(launch_testing_ament_cmake REQUIRED)
-  add_launch_test(test/test_speed_guard_launch.py TIMEOUT 60)
+  add_launch_test(test/test_speed_guard_launch.py
+    RUNNER "${ament_cmake_ros_DIR}/run_test_isolated.py"
+    TIMEOUT 60)
 endif()
 
 ament_package()
