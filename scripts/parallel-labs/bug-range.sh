@@ -74,8 +74,15 @@ run_limited 20 "$H/lg_bank.plain" 4 100000 > "$H/bank.plain.log" 2>&1; rc=$?
 [ $rc -eq 124 ] && pass "handed out: 4 threads hang (killed after 20 s)" || fail "handed out: exit $rc, no hang"
 # Deadlock detection is on by default in TSan on Linux; on macOS it has to be asked for.
 TSAN_OPTIONS="${TSAN_OPTIONS:-} detect_deadlocks=1" run_limited 60 "$H/lg_bank.tsan" 1 1000 > "$H/bank.tsan.log" 2>&1
-grep -q "lock-order-inversion" "$H/bank.tsan.log" \
-  && pass "handed out: TSan reports a lock-order inversion with 1 thread" || fail "handed out: no lock-order report"
+if grep -q "lock-order-inversion" "$H/bank.tsan.log"; then
+  pass "handed out: TSan reports a lock-order inversion with 1 thread"
+elif [ "$(uname -s)" = Darwin ]; then
+  # Apple clang's TSan printed no lock-order report on the GitHub Macs (2026-12-07), even with
+  # detect_deadlocks=1; the page's Mac route finds this bug with lldb instead.
+  echo "NOTE  handed out: no lock-order report from TSan on macOS (expected there; lldb is the Mac route)"
+else
+  fail "handed out: no lock-order report"
+fi
 for i in 1 2 3; do
   run_limited 60 "$F/lg_bank.plain" 4 100000 > "$F/bank.plain.$i.log" 2>&1; rc=$?
   run_limited 120 "$F/lg_bank.tsan" 4 20000 > "$F/bank.tsan.$i.log" 2>&1; rt=$?
