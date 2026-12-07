@@ -50,6 +50,14 @@ timings on the pages were measured on the Founder's Apple Silicon Mac and can on
 CUDA and SGLang cloud labs need a GPU account and stay marked 未运行 / not run until one exists. A Linux
 sandbox verifies pages; it does not produce lab numbers.
 
+Exception, from 2026-12-07: the `parallel labs` workflow (`.github/workflows/parallel-labs.yml`) extracts
+the code of the Parallel Programming lab setup, Phase 5 and Phase 7 pages with `scripts/extract-lab-code.mjs`
+and runs it on GitHub runners: `macos-26` and `macos-15` (virtual M1, 3 cores) for the OpenMP commands as the
+pages write them, `ubuntu-24.04-arm` (Neoverse-N2, PMU exposed) for the GCC, libomp and perf runs, and
+`ubuntu-24.04` for x86. It runs on a push to a branch that touches those pages, or by hand. Its numbers go on
+the pages labelled as runner output with the date and machine, never as lab-Mac numbers; the macOS runner
+timings are too noisy to quote and only prove that the commands, thread counts and checksums are right.
+
 ## Output names
 
 `.renders/diagrams/<topic>-<page>-d<diagram>-<lang>-<theme>-s<step>-<width>.png`,
