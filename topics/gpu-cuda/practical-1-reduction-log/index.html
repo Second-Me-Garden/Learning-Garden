@@ -1,0 +1,773 @@
+<!doctype html>
+<html lang="zh-CN" data-lang="zh-CN" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="google" content="notranslate">
+<link rel="icon" href="../../../assets/brand/favicon.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Practical 1 · A Reduction Optimisation Log · GPU Programming with CUDA</title>
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="../../../assets/theme.js"></script>
+<script src="../../../assets/lang.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="../../../index.html"><span class="mark" aria-hidden="true"><img src="../../../assets/brand/symbol.svg" alt=""></span><span class="wordmark">Learning Garden</span></a>
+    <a class="crumb" href="../index.html">GPU Programming with CUDA</a>
+    <span class="crumb current" aria-current="page">Practical 1 · A Reduction Optimisation Log</span>
+    <span class="spacer"></span>
+    <button class="lang" type="button" title="Switch to English" aria-label="Switch to English">EN</button>
+    <button class="theme" type="button" title="切换明暗" aria-label="切换明暗">◐</button>
+  </header>
+
+  <p class="meta" lang="zh-CN">实战 1 / 4 · 约 2 周</p><p class="meta" lang="en">Practical 1 / 4 · about 2 weeks</p>
+  <h1>A Reduction Optimisation Log <span class="en" lang="zh-CN">一份归约优化日志：同一个求和写五个版本，每一步都有假设、证据和结论</span><span class="en" lang="en">one sum written five ways, each step with a hypothesis, evidence and a conclusion</span></h1>
+<p class="lede" lang="zh-CN">GPU 岗位的面试几乎一定会问：「讲一个你优化过的内核。」好的回答不是「我用了 shuffle，快了 5 倍」，而是一串有因果的步骤：我怀疑瓶颈在哪里，改了什么，用什么证据证明改对了，下一步为什么是这个。Phase 3 讲了块内的树形归约；这一阶段你把一个 float 求和从最朴素的写法一步步推到接近显存带宽，留下一份别人能复查的优化日志。正确性和编译证据（寄存器、共享内存、机器指令）都能在没有 NVIDIA GPU 的机器上拿到；速度要在 GPU 上测，Colab 的免费 T4 就够。</p>
+<p class="lede" lang="en">A GPU interview almost always asks: “tell me about a kernel you optimised.” A good answer is not “I used shuffles and it got 5× faster” but a causal chain: where I suspected the bottleneck was, what I changed, what evidence showed the change was right, and why the next step was that one. Phase 3 taught the tree reduction inside a block; in this stage you take a float sum from the most naive version step by step towards memory bandwidth, and leave an optimisation log that others can re-check. Correctness and compile evidence (registers, shared memory, machine instructions) can all be had on a machine with no NVIDIA GPU; speed has to be measured on a GPU, and Colab’s free T4 is enough.</p>
+
+  <h2 id="brief" lang="zh-CN">任务</h2><h2 id="brief-en" lang="en">The brief</h2>
+<div class="goals">
+<p lang="zh-CN">把 2<sup>24</sup> 个 float（64 MiB）加成一个数，写出五个版本，放在同一个头文件里，每个版本只比上一个多一个想法：</p>
+<p lang="en">Sum 2<sup>24</sup> floats (64 MiB) into one number in five versions, kept in one header, each adding exactly one idea to the one before:</p>
+<ol>
+<li lang="zh-CN"><strong>v0 原子加</strong>：每个线程直接 <code>atomicAdd</code> 到结果上。</li>
+<li lang="en"><strong>v0 atomic</strong>: every thread <code>atomicAdd</code>s straight into the result.</li>
+<li lang="zh-CN"><strong>v1 交错寻址</strong>：共享内存里的树形归约，第 k 层由编号是 2k 倍数的线程干活。</li>
+<li lang="en"><strong>v1 interleaved</strong>: a tree in shared memory where, at level k, the threads whose index is a multiple of 2k do the work.</li>
+<li lang="zh-CN"><strong>v2 顺序寻址</strong>：同样的树，干活的是编号最小的一半线程。</li>
+<li lang="en"><strong>v2 sequential</strong>: the same tree, worked by the lowest-numbered half of the threads.</li>
+<li lang="zh-CN"><strong>v3 加载时先加一次 + warp shuffle</strong>：每个线程读两个数，树只做到 32 个数，最后 5 层用 <code>__shfl_down_sync</code>。</li>
+<li lang="en"><strong>v3 first add on load + warp shuffle</strong>: each thread reads two values, the tree stops at 32 values, and the last 5 levels use <code>__shfl_down_sync</code>.</li>
+<li lang="zh-CN"><strong>v4 网格跨步 + 16 字节加载</strong>：固定数量的块跨步扫完整个数组，用 <code>float4</code> 读，每个块只做一次原子加。</li>
+<li lang="en"><strong>v4 grid-stride + 16-byte loads</strong>: a fixed number of blocks strides over the whole array with <code>float4</code> loads and does one atomic add per block.</li>
+</ol>
+<p lang="zh-CN">每个版本都要：在 CPU 上证明结果正确；用编译器的报告和机器指令说明这一步改变了什么；在 GPU 上测时间（或者写明未测）；在日志里写下假设、证据和结论。</p>
+<p lang="en">For every version: prove the result correct on the CPU; show with the compiler’s report and the machine instructions what this step changed; time it on a GPU (or state that it was not measured); and write the hypothesis, the evidence and the conclusion in the log.</p>
+</div>
+
+  <h2 id="deliver" lang="zh-CN">交付物与验收标准</h2><h2 id="deliver-en" lang="en">Deliverables and acceptance</h2>
+<p lang="zh-CN"><strong>交付物</strong>：一个 git 仓库：<code>reduce.cuh</code>（五个内核）、<code>bench.cu</code>（GPU 计时与核对）、<code>test_cpu.cpp</code> 和 <code>simt_cpu.h</code>（CPU 上的正确性检查，可以直接用本页参考答案里的这两个文件）、<code>LOG.md</code>（优化日志）和 README。</p>
+<p lang="en"><strong>Deliverables</strong>: one git repository holding <code>reduce.cuh</code> (the five kernels), <code>bench.cu</code> (GPU timing and checking), <code>test_cpu.cpp</code> and <code>simt_cpu.h</code> (the correctness check on the CPU; you may take these two files from this page’s reference solution as they are), <code>LOG.md</code> (the optimisation log) and a README.</p>
+<p lang="zh-CN"><strong>验收标准</strong>：下面六条都成立，这一阶段就算完成。每一条都能由别人对着你的仓库检查。</p>
+<p lang="en"><strong>Acceptance criteria</strong>: the stage is done when all six hold. Each can be checked by someone else against your repository.</p>
+<ol>
+<li lang="zh-CN">CPU 检查对五个版本、至少七种长度（包括 1、不是 256 倍数的长度、不是 4 倍数的长度）全部通过，并且在 AddressSanitizer 下也通过。</li>
+<li lang="en">The CPU check passes for all five versions at no fewer than seven lengths (including 1, lengths that are not multiples of 256 and lengths that are not multiples of 4), and also passes under AddressSanitizer.</li>
+<li lang="zh-CN">两处故意的错误（v3 去掉第二个元素的边界检查；v4 去掉末尾 n % 4 个元素的处理）各被抓到，日志里写明是哪种检查抓到的，以及为什么另一种检查不可靠。</li>
+<li lang="en">Two deliberate mistakes (dropping v3’s bound on the second element; dropping v4’s handling of the last n % 4 elements) are each caught, and the log says which check caught each and why the other check is unreliable.</li>
+<li lang="zh-CN">日志里有每个版本的编译证据：<code>ptxas -v</code> 报告的寄存器和共享内存，以及从 <code>cuobjdump -sass</code> 数出来的关键指令（全局加载、屏障、shuffle、原子），并用一句话把它和这一步的改动联系起来。</li>
+<li lang="en">The log holds each version’s compile evidence: the registers and shared memory from <code>ptxas -v</code>, and the key instructions counted from <code>cuobjdump -sass</code> (global loads, barriers, shuffles, atomics), with one sentence tying it to that step’s change.</li>
+<li lang="zh-CN">日志里有字节账：64 MiB 在 T4 的 320 GB/s 下至少要 210 µs，并写明这是估算。</li>
+<li lang="en">The log holds the byte count: 64 MiB needs at least 210 µs at the T4’s 320 GB/s, stated as an estimate.</li>
+<li lang="zh-CN">速度：二选一。GPU 路线：在 Colab 的 T4（免费）或别的 NVIDIA GPU 上运行 <code>bench</code>，把整张表和 GPU 型号贴进日志，和第 4 条的下限对比。本地路线：没有可用的 GPU 时，日志里写清楚速度<strong>未测</strong>，只给出第 4 条的预测和你对各版本快慢顺序的预测。两条都算完成。</li>
+<li lang="en">Speed, one of two. GPU route: run <code>bench</code> on Colab’s T4 (free) or another NVIDIA GPU, paste the whole table and the GPU model into the log, and compare with criterion 4’s bound. Local route: with no GPU available, the log states plainly that speed was <strong>not measured</strong> and gives only criterion 4’s prediction and your predicted ordering of the versions. Both count as done.</li>
+<li lang="zh-CN"><code>LOG.md</code> 里每个版本一节：假设、改动、证据、结果、结论；最后一节写「下一步会做什么」。</li>
+<li lang="en"><code>LOG.md</code> has one section per version: hypothesis, change, evidence, result, conclusion; and a last section on what you would do next.</li>
+</ol>
+<div class="note" lang="zh-CN">参考答案在本仓库的 <a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/gpu-cuda/practical-1-reduction-log/lab"><code>lab/</code></a> 里。<code>gpu practical</code> 工作流在 GitHub 的 x86 和 arm64 Linux 机器上做两件事：用 CPU 跑正确性检查（普通编译和 AddressSanitizer 各一次），用 nvcc 13.4 为 <code>sm_75</code> 编译 <code>bench.cu</code>。本页作者没有 NVIDIA GPU，所以本页所有 GPU 上的时间和结果都标为<strong>未运行</strong>；你在 Colab 上跑出的数字就是第一手数据。</div>
+<div class="note" lang="en">A reference solution is in this repository’s <a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/gpu-cuda/practical-1-reduction-log/lab"><code>lab/</code></a>. The <code>gpu practical</code> workflow does two things on GitHub’s x86 and arm64 Linux machines: it runs the correctness check on the CPU (once plainly, once under AddressSanitizer), and compiles <code>bench.cu</code> for <code>sm_75</code> with nvcc 13.4. This page’s author has no NVIDIA GPU, so every GPU time and result on this page is marked <strong>not run</strong>; the numbers you get on Colab are first-hand data.</div>
+
+  <h2 id="prereq" lang="zh-CN">前置</h2><h2 id="prereq-en" lang="en">Prerequisites</h2>
+<ul>
+<li lang="zh-CN">学完 <a href="../phase-1-memory-hierarchy/index.html">Phase 1 · 内存层次</a>（合并访问、带宽）、<a href="../phase-3-parallel-patterns/index.html">Phase 3 · 并行模式</a>（块内树形归约、<code>__shfl_down_sync</code>）和 <a href="../phase-4-profiling-and-optimization/index.html">Phase 4 · 剖析与优化</a>（访存受限、roofline）。</li>
+<li lang="en"><a href="../phase-1-memory-hierarchy/index.html">Phase 1 · Memory Hierarchy</a> (coalescing, bandwidth), <a href="../phase-3-parallel-patterns/index.html">Phase 3 · Parallel Patterns</a> (the tree reduction in a block, <code>__shfl_down_sync</code>) and <a href="../phase-4-profiling-and-optimization/index.html">Phase 4 · Profiling and Optimisation</a> (memory-bound kernels, the roofline).</li>
+<li lang="zh-CN">Docker：在 Mac 上用 <code>nvidia/cuda:13.4.3-devel-ubuntu24.04</code> 容器里的 nvcc 编译（这个镜像有 arm64 版本，Docker Hub 2026-12-08 查），以及一个能编译 C++20 的 g++ 或 clang（容器里自带 g++）。</li>
+<li lang="en">Docker: compile with nvcc inside the <code>nvidia/cuda:13.4.3-devel-ubuntu24.04</code> container on the Mac (the image has an arm64 variant, Docker Hub checked 2026-12-08), and a g++ or clang that compiles C++20 (the container has g++).</li>
+<li lang="zh-CN">GPU 路线需要一个 Google 账号来用 Colab 的免费 T4（见<a href="../lab-setup/index.html">实验环境</a>）。</li>
+<li lang="en">The GPU route needs a Google account for Colab’s free T4 (see the <a href="../lab-setup/index.html">lab environment</a>).</li>
+</ul>
+
+  <h2 id="background" lang="zh-CN">背景知识</h2><h2 id="background-en" lang="en">Background</h2>
+<p lang="zh-CN">五个概念，每个只讲到够你完成任务为止。</p>
+<p lang="en">Five concepts, each taken only as far as the task needs.</p>
+<h3 lang="zh-CN">1. 求和受带宽限制：先算下限</h3><h3 lang="en">1. A sum is bandwidth-bound: work out the bound first</h3>
+<p lang="zh-CN">每个 float 读一次、做一次加法：4 字节对 1 次运算，算术强度是 0.25 FLOP/字节，远在 T4 的屋脊点左边（Phase 4）。所以再好的归约也快不过「把 64 MiB 从显存读一遍」：2<sup>24</sup> × 4 = 67,108,864 字节，按 NVIDIA 给 T4 的 320 GB/s 算，至少 209.7 µs。实际能达到的带宽低于标称值，所以真实下限更长。整份日志都围绕一个问题：每个版本离这条线还差多少，差在哪里。</p>
+<p lang="en">Each float is read once and added once: 4 bytes per operation, an arithmetic intensity of 0.25 FLOP per byte, far to the left of the T4’s ridge point (Phase 4). So no reduction can beat “read 64 MiB from device memory once”: 2<sup>24</sup> × 4 = 67,108,864 bytes, at least 209.7 µs at NVIDIA’s 320 GB/s for the T4. Achievable bandwidth is below the rated figure, so the real bound is longer. The whole log revolves around one question: how far each version is from that line, and why.</p>
+<h3 lang="zh-CN">2. 分支发散：谁在干活比干多少活更重要</h3><h3 lang="en">2. Divergence: which threads work matters more than how much work</h3>
+<p lang="zh-CN">一个 warp 的 32 个线程一起发出指令。v1 第一层让线程 0、2、4……干活，每个 warp 里一半线程闲着，但整个 warp 照样要走这条指令；到了后面几层，每个 warp 里只有一两个线程有事做，warp 却一个也没有空出来。v2 让干活的线程是 0 到 k−1：k ≥ 32 时，干活的 warp 是满的，不干活的 warp 整个跳过。两个版本做的加法次数完全一样，差别只在<strong>哪些</strong>线程做。v1 还用了取模 <code>t % (2 * stride)</code>，整数除法在 GPU 上很贵，这也会在指令里看到。</p>
+<p lang="en">The 32 threads of a warp issue instructions together. At v1’s first level threads 0, 2, 4, … work, so half of every warp idles while the whole warp still steps through the instruction; at later levels each warp has only one or two threads with work, yet no warp is freed. v2 makes the workers threads 0 to k−1: while k ≥ 32 the working warps are full and the idle warps skip the whole thing. Both do exactly the same number of additions; the difference is only <strong>which</strong> threads do them. v1 also uses the modulo <code>t % (2 * stride)</code>, and integer division is expensive on a GPU, which shows in the instructions too.</p>
+<h3 lang="zh-CN">3. warp shuffle 和满掩码</h3><h3 lang="en">3. Warp shuffles and the full mask</h3>
+<p lang="zh-CN"><code>__shfl_down_sync(0xffffffff, v, d)</code> 让每个线程直接拿到同一个 warp 里编号大 d 的线程的寄存器值，不经过共享内存，也不需要 <code>__syncthreads</code>。掩码 <code>0xffffffff</code> 的意思是「这个 warp 的 32 个线程全都会执行这一句」，这是你对硬件的承诺：如果有线程因为分支没有到达这里，结果未定义。所以 v3 里把 shuffle 放在 <code>if (t &lt; 32)</code> 里面是对的（整个 warp 0 都进去），放在 <code>if (t &lt; 16)</code> 里面就错了。</p>
+<p lang="en"><code>__shfl_down_sync(0xffffffff, v, d)</code> lets each thread read, straight from registers, the value of the thread d places higher in the same warp: no shared memory, no <code>__syncthreads</code>. The mask <code>0xffffffff</code> means “all 32 threads of this warp execute this line”, a promise you make to the hardware: if a thread does not reach it because of a branch, the result is undefined. That is why v3 putting the shuffles inside <code>if (t &lt; 32)</code> is right (all of warp 0 goes in), and inside <code>if (t &lt; 16)</code> it would be wrong.</p>
+<h3 lang="zh-CN">4. 网格跨步、16 字节加载和原子操作</h3><h3 lang="en">4. Grid-stride loops, 16-byte loads and atomics</h3>
+<p lang="zh-CN">v0 到 v3 让块数跟着 n 增长：2<sup>24</sup> 个数要 65,536 个块（v3 是 32,768 个），每个块都要启动、走完整棵树、做一次原子加。v4 只开「SM 数 × 8」个块（T4 有 40 个 SM，就是 320 个块），每个线程在寄存器里累加很多个数，最后每个块只归约一次。<code>float4</code> 让一条指令读 16 字节，指令数是逐个读的四分之一；前提是地址 16 字节对齐（<code>cudaMalloc</code> 保证 256 字节对齐），并且末尾不足 4 个的元素要单独处理。原子加的结果顺序不固定，所以每次运行的最后几位可能不同：GPU 上的浮点求和通常不是逐位可复现的。</p>
+<p lang="en">v0 to v3 grow the block count with n: 2<sup>24</sup> values need 65,536 blocks (32,768 for v3), each of which launches, walks the whole tree and does one atomic add. v4 launches only “SMs × 8” blocks (the T4 has 40 SMs, so 320 blocks); each thread accumulates many values in a register, and each block reduces only once at the end. <code>float4</code> reads 16 bytes in one instruction, a quarter of the instructions of reading one at a time; it needs the address 16-byte aligned (<code>cudaMalloc</code> guarantees 256) and the last fewer-than-4 elements handled separately. Atomic adds land in no fixed order, so the last bits may differ between runs: floating-point sums on a GPU are usually not bit-for-bit reproducible.</p>
+<h3 lang="zh-CN">5. 没有 GPU 时能证明什么</h3><h3 lang="en">5. What can be proved without a GPU</h3>
+<p lang="zh-CN">三种工具，各证明一件事。<strong>CPU 上的 SIMT 模拟</strong>（参考答案的 <code>simt_cpu.h</code>，两百行以内）：把块里的每个 CUDA 线程变成一个 <code>std::thread</code>，<code>__syncthreads</code> 是 <code>std::barrier</code>，shuffle 是每个 warp 一组槽位加两次屏障。它证明下标、边界、屏障和 shuffle 的逻辑对不对；配合 AddressSanitizer，还能证明没有越界读。它<strong>不能</strong>证明速度，也不是 CUDA 的内存模型：它的线程比 GPU 少得多，按块依次执行，所以块之间的竞争它看不出来。<strong><code>ptxas -v</code></strong>：每个内核用了多少寄存器、多少共享内存、几个屏障，这决定一个 SM 能同时放多少个块。<strong><code>cuobjdump -sass</code></strong>：编译出来的真实机器指令，可以数出全局加载、屏障、shuffle、原子各有几条，确认编译器确实做了你以为它做的事。</p>
+<p lang="en">Three tools, each proving one thing. <strong>A SIMT emulation on the CPU</strong> (the reference solution’s <code>simt_cpu.h</code>, under two hundred lines): each CUDA thread of a block becomes a <code>std::thread</code>, <code>__syncthreads</code> is a <code>std::barrier</code>, a shuffle is a set of slots per warp with two barriers. It proves the logic of indices, bounds, barriers and shuffles; with AddressSanitizer it also proves there are no out-of-bounds reads. It <strong>cannot</strong> prove speed, and it is not CUDA’s memory model: it has far fewer threads than a GPU and runs blocks one after another, so races between blocks are invisible to it. <strong><code>ptxas -v</code></strong>: how many registers, how much shared memory and how many barriers each kernel uses, which decides how many blocks fit on an SM at once. <strong><code>cuobjdump -sass</code></strong>: the real machine instructions, where you can count the global loads, barriers, shuffles and atomics, and confirm the compiler did what you think it did.</p>
+
+  <h2 id="diagram" lang="zh-CN">动画图解</h2><h2 id="diagram-en" lang="en">Animated diagram</h2>
+<h3 lang="zh-CN">同样的加法，不同的线程：交错寻址与顺序寻址</h3><h3 lang="en">The same additions, different threads: interleaved and sequential addressing</h3>
+<div class="diagram">
+    <svg data-diagram viewBox="0 0 900 330" data-interval="2600"
+         data-captions='["16 个线程画成两个 warp，每个 8 个线程（真实的 warp 是 32 个）。左边是 v1 交错寻址，右边是 v2 顺序寻址；上面一行是第 1 层，下面一行是第 3 层。点「播放」逐步点亮干活的线程。",
+           "第 1 步，v1 第 1 层：线程 0、2、4……14 干活。两个 warp 都只有一半线程有事做，但两个 warp 都要执行这条指令。",
+           "第 2 步，v1 第 3 层：只剩线程 0 和 8 干活，两个 warp 各只用 1 个线程，却一个 warp 也没有空出来。",
+           "第 3 步，v2 第 1 层：线程 0 到 7 干活，正好是 warp 0 的全部；warp 1 整个跳过这一层。",
+           "第 4 步，v2 第 3 层：线程 0 和 1 干活，都在 warp 0 里。两边的加法次数完全一样，差别只在哪些线程做。"]'
+         data-captions-en='["16 threads drawn as two warps of 8 (a real warp has 32). Left is v1 with interleaved addressing, right is v2 with sequential addressing; the top row is level 1, the bottom row level 3. Press Play to light the threads that work.",
+           "Step 1, v1 level 1: threads 0, 2, 4, up to 14 work. Each warp has work for only half its threads, yet both warps must execute the instruction.",
+           "Step 2, v1 level 3: only threads 0 and 8 work, one thread in each warp, and still no warp is freed.",
+           "Step 3, v2 level 1: threads 0 to 7 work, exactly the whole of warp 0; warp 1 skips this level entirely.",
+           "Step 4, v2 level 3: threads 0 and 1 work, both in warp 0. Both schemes do exactly the same number of additions; the difference is only which threads do them."]'>
+      <text x="40" y="40" class="mono">v1 · if (t % (2*stride) == 0)</text>
+      <text x="500" y="40" class="mono">v2 · if (t &lt; k)</text>
+      <rect class="box" x="40" y="110" width="16" height="22"/><rect class="box" x="58" y="110" width="16" height="22"/><rect class="box" x="76" y="110" width="16" height="22"/><rect class="box" x="94" y="110" width="16" height="22"/><rect class="box" x="112" y="110" width="16" height="22"/><rect class="box" x="130" y="110" width="16" height="22"/><rect class="box" x="148" y="110" width="16" height="22"/><rect class="box" x="166" y="110" width="16" height="22"/><rect class="box" x="192" y="110" width="16" height="22"/><rect class="box" x="210" y="110" width="16" height="22"/><rect class="box" x="228" y="110" width="16" height="22"/><rect class="box" x="246" y="110" width="16" height="22"/><rect class="box" x="264" y="110" width="16" height="22"/><rect class="box" x="282" y="110" width="16" height="22"/><rect class="box" x="300" y="110" width="16" height="22"/><rect class="box" x="318" y="110" width="16" height="22"/><rect class="box" x="500" y="110" width="16" height="22"/><rect class="box" x="518" y="110" width="16" height="22"/><rect class="box" x="536" y="110" width="16" height="22"/><rect class="box" x="554" y="110" width="16" height="22"/><rect class="box" x="572" y="110" width="16" height="22"/><rect class="box" x="590" y="110" width="16" height="22"/><rect class="box" x="608" y="110" width="16" height="22"/><rect class="box" x="626" y="110" width="16" height="22"/><rect class="box" x="652" y="110" width="16" height="22"/><rect class="box" x="670" y="110" width="16" height="22"/><rect class="box" x="688" y="110" width="16" height="22"/><rect class="box" x="706" y="110" width="16" height="22"/><rect class="box" x="724" y="110" width="16" height="22"/><rect class="box" x="742" y="110" width="16" height="22"/><rect class="box" x="760" y="110" width="16" height="22"/><rect class="box" x="778" y="110" width="16" height="22"/><text x="40" y="102" class="small" lang="zh-CN">第 1 层</text><text x="40" y="102" class="small" lang="en">level 1</text><text x="500" y="102" class="small" lang="zh-CN">第 1 层</text><text x="500" y="102" class="small" lang="en">level 1</text><rect class="box" x="40" y="210" width="16" height="22"/><rect class="box" x="58" y="210" width="16" height="22"/><rect class="box" x="76" y="210" width="16" height="22"/><rect class="box" x="94" y="210" width="16" height="22"/><rect class="box" x="112" y="210" width="16" height="22"/><rect class="box" x="130" y="210" width="16" height="22"/><rect class="box" x="148" y="210" width="16" height="22"/><rect class="box" x="166" y="210" width="16" height="22"/><rect class="box" x="192" y="210" width="16" height="22"/><rect class="box" x="210" y="210" width="16" height="22"/><rect class="box" x="228" y="210" width="16" height="22"/><rect class="box" x="246" y="210" width="16" height="22"/><rect class="box" x="264" y="210" width="16" height="22"/><rect class="box" x="282" y="210" width="16" height="22"/><rect class="box" x="300" y="210" width="16" height="22"/><rect class="box" x="318" y="210" width="16" height="22"/><rect class="box" x="500" y="210" width="16" height="22"/><rect class="box" x="518" y="210" width="16" height="22"/><rect class="box" x="536" y="210" width="16" height="22"/><rect class="box" x="554" y="210" width="16" height="22"/><rect class="box" x="572" y="210" width="16" height="22"/><rect class="box" x="590" y="210" width="16" height="22"/><rect class="box" x="608" y="210" width="16" height="22"/><rect class="box" x="626" y="210" width="16" height="22"/><rect class="box" x="652" y="210" width="16" height="22"/><rect class="box" x="670" y="210" width="16" height="22"/><rect class="box" x="688" y="210" width="16" height="22"/><rect class="box" x="706" y="210" width="16" height="22"/><rect class="box" x="724" y="210" width="16" height="22"/><rect class="box" x="742" y="210" width="16" height="22"/><rect class="box" x="760" y="210" width="16" height="22"/><rect class="box" x="778" y="210" width="16" height="22"/><text x="40" y="202" class="small" lang="zh-CN">第 3 层</text><text x="40" y="202" class="small" lang="en">level 3</text><text x="500" y="202" class="small" lang="zh-CN">第 3 层</text><text x="500" y="202" class="small" lang="en">level 3</text><text x="40" y="256" class="small" lang="zh-CN">warp 0 · warp 1</text><text x="40" y="256" class="small" lang="en">warp 0 · warp 1</text><text x="500" y="256" class="small" lang="zh-CN">warp 0 · warp 1</text><text x="500" y="256" class="small" lang="en">warp 0 · warp 1</text>
+      <g data-step="1"><rect class="hl" x="40" y="110" width="16" height="22"/><rect class="hl" x="76" y="110" width="16" height="22"/><rect class="hl" x="112" y="110" width="16" height="22"/><rect class="hl" x="148" y="110" width="16" height="22"/><rect class="hl" x="192" y="110" width="16" height="22"/><rect class="hl" x="228" y="110" width="16" height="22"/><rect class="hl" x="264" y="110" width="16" height="22"/><rect class="hl" x="300" y="110" width="16" height="22"/></g>
+      <g data-step="2"><rect class="hl" x="40" y="210" width="16" height="22"/><rect class="hl" x="192" y="210" width="16" height="22"/></g>
+      <g data-step="3"><rect class="hl" x="500" y="110" width="16" height="22"/><rect class="hl" x="518" y="110" width="16" height="22"/><rect class="hl" x="536" y="110" width="16" height="22"/><rect class="hl" x="554" y="110" width="16" height="22"/><rect class="hl" x="572" y="110" width="16" height="22"/><rect class="hl" x="590" y="110" width="16" height="22"/><rect class="hl" x="608" y="110" width="16" height="22"/><rect class="hl" x="626" y="110" width="16" height="22"/></g>
+      <g data-step="4"><rect class="hl" x="500" y="210" width="16" height="22"/><rect class="hl" x="518" y="210" width="16" height="22"/></g>
+    </svg>
+  </div>
+
+  <h2 id="warmup" lang="zh-CN">热身</h2><h2 id="warmup-en" lang="en">Warm-up</h2>
+<p lang="zh-CN">热身做三件事：在 CPU 上跑通正确性检查，用容器里的 nvcc 编译一次并读懂 <code>ptxas</code> 的报告，再看一眼编译出来的机器指令。</p>
+<p lang="en">The warm-up does three things: run the correctness check on the CPU, compile once with nvcc in the container and read the <code>ptxas</code> report, and take a first look at the machine instructions it produced.</p>
+<div class="note" lang="zh-CN">本页的输出来自 2026-12-08 的实际运行：一台没有 GPU 的 Linux x86_64 云端机器，g++ 13，Docker 镜像 <code>nvidia/cuda:13.4.3-devel-ubuntu24.04</code>（nvcc 13.4.92）。同样的检查当天也在 GitHub 的 x86 和 arm64 Linux 机器上跑过（<code>gpu practical</code> 工作流）。所有 GPU 上的时间和结果都<strong>未运行</strong>。</div>
+<div class="note" lang="en">The output on this page comes from actual runs on 2026-12-08: a Linux x86_64 cloud machine with no GPU, g++ 13, and the Docker image <code>nvidia/cuda:13.4.3-devel-ubuntu24.04</code> (nvcc 13.4.92). The same checks ran that day on GitHub’s x86 and arm64 Linux machines (the <code>gpu practical</code> workflow). Every GPU time and result is <strong>not run</strong>.</div>
+<div class="lab">
+<h3 lang="zh-CN">热身 · CPU 检查、nvcc 和机器指令</h3><h3 lang="en">Warm-up · The CPU check, nvcc and machine instructions</h3>
+<ol>
+<li><span lang="zh-CN">建项目目录，把参考答案的 <code>simt_cpu.h</code> 和 <code>test_cpu.cpp</code> 复制进来（<code>reduce.cuh</code> 要自己写，热身时先用参考答案的跑一遍），进容器：</span><span lang="en">Make a project folder, copy the reference solution’s <code>simt_cpu.h</code> and <code>test_cpu.cpp</code> into it (you will write <code>reduce.cuh</code> yourself; for the warm-up, run the reference one), and enter the container:</span>
+<pre data-lang="sh">mkdir -p ~/reduction-log &amp;&amp; cd ~/reduction-log &amp;&amp; git init -q
+docker run --rm -it -v "$PWD:/w" -w /w nvidia/cuda:13.4.3-devel-ubuntu24.04 bash</pre>
+<span lang="zh-CN">容器启动时会提示 “The NVIDIA Driver was not detected”，这是正常的：编译不需要 GPU。</span><span lang="en">The container warns “The NVIDIA Driver was not detected” on start. That is expected: compiling needs no GPU.</span></li>
+<li><span lang="zh-CN">在 CPU 上跑正确性检查：</span><span lang="en">Run the correctness check on the CPU:</span>
+<pre data-lang="sh">g++ -std=c++20 -O1 -pthread -Wall -Wextra test_cpu.cpp -o test_cpu &amp;&amp; ./test_cpu</pre>
+<pre data-lang="text">v0_atomic       n=1      grid=1    got=   -0.250920 exact=   -0.250920 err=0.00e+00 ok
+v1_interleaved  n=1      grid=1    got=   -0.250920 exact=   -0.250920 err=0.00e+00 ok
+v2_sequential   n=1      grid=1    got=   -0.250920 exact=   -0.250920 err=0.00e+00 ok
+v3_shuffle      n=1      grid=1    got=   -0.250920 exact=   -0.250920 err=0.00e+00 ok
+v4_gridstride   n=1      grid=8    got=   -0.250920 exact=   -0.250920 err=0.00e+00 ok
+…
+v0_atomic       n=65539  grid=257  got=  -21.419975 exact=  -21.420061 err=8.57e-05 ok
+v1_interleaved  n=65539  grid=257  got=  -21.420055 exact=  -21.420061 err=5.54e-06 ok
+v2_sequential   n=65539  grid=257  got=  -21.420036 exact=  -21.420061 err=2.46e-05 ok
+v3_shuffle      n=65539  grid=129  got=  -21.420061 exact=  -21.420061 err=1.79e-07 ok
+v4_gridstride   n=65539  grid=8    got=  -21.420050 exact=  -21.420061 err=1.13e-05 ok
+PASSED: 0 failure(s)</pre>
+<span lang="zh-CN">七种长度 × 五个版本 = 35 行，全部 <code>ok</code>。注意 <code>err</code> 一列：不同版本的加法顺序不同，float 的舍入也不同，所以误差不一样；容差是「所有 |x| 之和的百万分之一」，而不是 0。</span><span lang="en">Seven lengths × five versions = 35 lines, all <code>ok</code>. Look at the <code>err</code> column: each version adds in a different order, so float rounding differs and so does the error; the tolerance is “one millionth of the sum of |x|”, not 0.</span></li>
+<li><span lang="zh-CN">用 nvcc 为 T4（<code>sm_75</code>）编译，让 <code>ptxas</code> 报告资源用量：</span><span lang="en">Compile for the T4 (<code>sm_75</code>) with nvcc and have <code>ptxas</code> report resource use:</span>
+<pre data-lang="sh">nvcc -O3 -arch=sm_75 -Xptxas -v bench.cu -o bench 2&gt;&amp;1 | grep -E "Compiling|registers"</pre>
+<pre data-lang="text">ptxas info    : Compiling entry function '_Z20reduce_v4_gridstridePKfPfi' for 'sm_75'
+ptxas info    : Used 27 registers, used 1 barriers, 32 bytes smem, 372 bytes cmem[0]
+ptxas info    : Compiling entry function '_Z17reduce_v3_shufflePKfPfi' for 'sm_75'
+ptxas info    : Used 12 registers, used 1 barriers, 1024 bytes smem, 372 bytes cmem[0]
+ptxas info    : Compiling entry function '_Z20reduce_v2_sequentialPKfPfi' for 'sm_75'
+ptxas info    : Used 10 registers, used 1 barriers, 1024 bytes smem, 372 bytes cmem[0]
+ptxas info    : Compiling entry function '_Z21reduce_v1_interleavedPKfPfi' for 'sm_75'
+ptxas info    : Used 15 registers, used 1 barriers, 1024 bytes smem, 372 bytes cmem[0]
+ptxas info    : Compiling entry function '_Z16reduce_v0_atomicPKfPfi' for 'sm_75'
+ptxas info    : Used 6 registers, used 0 barriers, 372 bytes cmem[0]</pre>
+<span lang="zh-CN">读法：v0 只用 6 个寄存器、没有共享内存和屏障；v1 到 v3 每块 1024 字节共享内存（256 个 float）；v4 只有 32 字节（8 个 warp 各一个部分和），但寄存器多到 27 个，因为它展开了循环、同时持有好几个 <code>float4</code>。v1 比 v2 多 5 个寄存器，多出来的是取模运算用的。</span><span lang="en">Reading it: v0 uses only 6 registers, no shared memory and no barrier; v1 to v3 use 1024 bytes of shared memory per block (256 floats); v4 uses only 32 bytes (one partial sum for each of 8 warps) but 27 registers, because it unrolls the loop and holds several <code>float4</code>s at once. v1 has 5 more registers than v2; the extra ones serve the modulo.</span></li>
+<li><span lang="zh-CN">看 v3 最后 5 层编译出来的指令：</span><span lang="en">Look at the instructions compiled for v3’s last 5 levels:</span>
+<pre data-lang="sh">cuobjdump -sass bench | awk '/Function : _Z17reduce_v3/{f=1} /Function : _Z20reduce_v2/{f=0} f' \
+  | grep -E "BAR.SYNC|SHFL.DOWN|RED.E" | sed 's#  */\* 0x[0-9a-f]* \*/##' </pre>
+<pre data-lang="text">        /*0140*/                   BAR.SYNC 0x0 ;
+        /*01f0*/                   BAR.SYNC 0x0 ;
+        /*0260*/                   SHFL.DOWN PT, R3, R0, 0x10, 0x1f ;
+        /*0280*/                   SHFL.DOWN PT, R2, R3, 0x8, 0x1f ;
+        /*02a0*/                   SHFL.DOWN PT, R5, R2, 0x4, 0x1f ;
+        /*02c0*/                   SHFL.DOWN PT, R4, R5, 0x2, 0x1f ;
+        /*02e0*/                   SHFL.DOWN PT, R7, R4, 0x1, 0x1f ;
+        /*0320*/                   RED.E.ADD.F32.FTZ.RN.STRONG.GPU [UR4], R7 ;</pre>
+<span lang="zh-CN">五条 <code>SHFL.DOWN</code>，距离是 0x10、0x8、0x4、0x2、0x1，正是 <code>warp_sum</code> 里的 16、8、4、2、1；中间没有 <code>BAR.SYNC</code>。最后的原子加编译成了 <code>RED</code>（归约到内存、不返回旧值），因为代码没有用 <code>atomicAdd</code> 的返回值。</span><span lang="en">Five <code>SHFL.DOWN</code>s with distances 0x10, 0x8, 0x4, 0x2, 0x1, exactly the 16, 8, 4, 2, 1 of <code>warp_sum</code>, and no <code>BAR.SYNC</code> between them. The final atomic add became <code>RED</code> (a reduction into memory that returns no old value), because the code does not use <code>atomicAdd</code>’s return value.</span></li>
+</ol>
+</div>
+
+  <h2 id="assignment" lang="zh-CN">正式任务</h2><h2 id="assignment-en" lang="en">The assignment</h2>
+<p lang="zh-CN">任务分五部分，按顺序做，每部分结束时提交一次，并在 <code>LOG.md</code> 里写下这一步。每部分先说要做到什么、怎么算做完；卡住时一层一层展开提示。每部分最后有一节「分步详解」，把完整过程一步一步写出来：每一步为什么做、敲什么命令或写什么代码、真实的输出、怎么确认做对了、常见的错误。建议先自己试，卡住或做完之后再打开详解对照。</p>
+<p lang="en">The task has five parts. Do them in order, commit at the end of each, and write the step into <code>LOG.md</code>. Every part first says what to achieve and how you know it is done; open the hints one level at a time when you are stuck. Every part ends with a “Step-by-step walkthrough” that writes out the whole process: why each step, what to type or write, the real output, how you know it worked, and the common mistakes. Try on your own first, and open the walkthrough when you are stuck or done.</p>
+<p lang="zh-CN">以下命令都在热身时开的容器里、项目目录 <code>/w</code> 下执行。</p>
+<p lang="en">Every command below runs in the container from the warm-up, in the project folder <code>/w</code>.</p>
+<h3 lang="zh-CN">A · 先有正确性：v0、v1 和 CPU 检查</h3><h3 lang="en">A · Correctness first: v0, v1 and the CPU check</h3>
+<p lang="zh-CN"><strong>要做到</strong>：<code>reduce.cuh</code> 里有 v0 和 v1；<code>test_cpu.cpp</code> 对它们在七种长度上和 double 精度的和比较，全部通过。</p>
+<p lang="en"><strong>Goal</strong>: <code>reduce.cuh</code> holds v0 and v1; <code>test_cpu.cpp</code> compares them with a double-precision sum at seven lengths, and everything passes.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：统一的接口</span><span lang="en">Hint 1: one interface</span></summary>
+<p lang="zh-CN">所有版本用同一个签名 <code>(const float* x, float* out, int n)</code>，都把部分和 <code>atomicAdd</code> 到 <code>*out</code>，调用前把 <code>*out</code> 清零。这样测试和计时代码可以用一张表遍历所有版本。</p>
+<p lang="en">Give every version the same signature <code>(const float* x, float* out, int n)</code>, and have each <code>atomicAdd</code> its partial sum into <code>*out</code>, zeroed before the call. Then the test and the timing code can walk all versions from one table.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：测哪些长度</span><span lang="en">Hint 2: which lengths</span></summary>
+<p lang="zh-CN">长度要覆盖边界：1（一个块里只有一个有效线程）、31（不到一个 warp）、256（正好一个块）、257（多一个）、1000、4099（不是 4 的倍数）、65539（很多块，也不是 4 的倍数）。</p>
+<p lang="en">Cover the edges in the lengths: 1 (one valid thread in a block), 31 (less than a warp), 256 (exactly one block), 257 (one more), 1000, 4099 (not a multiple of 4), 65539 (many blocks, and not a multiple of 4).</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：A 部分</span><span lang="en">Step-by-step walkthrough: Part A</span></summary>
+<h4 lang="zh-CN">第 1 步 · 写 v0 和 v1</h4><h4 lang="en">Step 1 · Write v0 and v1</h4>
+<p lang="zh-CN"><strong>为什么</strong>：v0 是正确性的基准线：它几乎不可能写错，后面每个更快的版本都要和它得到同样的结果。v1 是教科书上的第一版树形归约，把它放进日志，是为了让后面的每一步改进都有一个可以比较的起点。</p>
+<p lang="en"><strong>Why</strong>: v0 is the correctness baseline: it is almost impossible to get wrong, and every faster version after it must agree with it. v1 is the textbook’s first tree reduction; it is in the log so that every later improvement has a starting point to compare against.</p>
+<pre data-lang="cpp" data-file="reduce.cuh (v0, v1)">// Five versions of a float sum, from slowest to fastest, kept side by side so that each
+// step of the optimisation log can be compared with the one before it.
+// Every kernel adds its partial result into *out with atomicAdd; *out must be 0 before the call.
+#pragma once
+
+constexpr int BLOCK = 256;   // threads per block; a power of two, a multiple of 32
+
+// v0: every thread adds its element straight into *out. Correct, and serialised on one address.
+__global__ void reduce_v0_atomic(const float* x, float* out, int n) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i &lt; n) atomicAdd(out, x[i]);
+}
+
+// v1: tree in shared memory, interleaved addressing. The active threads are 0, 2, 4, ... then
+// 0, 4, 8, ..., so every warp stays busy-but-mostly-idle (divergence) until the very end.
+__global__ void reduce_v1_interleaved(const float* x, float* out, int n) {
+    __shared__ float s[BLOCK];
+    int t = threadIdx.x;
+    int i = blockIdx.x * blockDim.x + t;
+    s[t] = (i &lt; n) ? x[i] : 0.0f;
+    __syncthreads();
+    for (int stride = 1; stride &lt; int(blockDim.x); stride *= 2) {
+        if (t % (2 * stride) == 0) s[t] += s[t + stride];
+        __syncthreads();
+    }
+    if (t == 0) atomicAdd(out, s[0]);
+}</pre>
+<p lang="zh-CN"><strong>常见错误</strong>：把 <code>__syncthreads()</code> 放进 <code>if</code> 里面。块里有的线程不进 <code>if</code>，它们永远到不了这个屏障，在 GPU 上是未定义行为（常见的结果是卡死）；在 CPU 模拟里，<code>std::barrier</code> 会一直等，程序挂住。屏障必须让块里所有线程都执行到。</p>
+<p lang="en"><strong>Common mistake</strong>: Putting <code>__syncthreads()</code> inside the <code>if</code>. Threads of the block that skip the <code>if</code> never reach the barrier: on a GPU that is undefined behaviour (often a hang), and in the CPU emulation <code>std::barrier</code> waits forever and the program hangs. Every thread of the block must reach a barrier.</p>
+<h4 lang="zh-CN">第 2 步 · 在 CPU 上检查</h4><h4 lang="en">Step 2 · Check on the CPU</h4>
+<p lang="zh-CN"><strong>为什么</strong>：没有 GPU 时，模拟让你在写下一行优化之前就知道当前版本是对的。它只有一个头文件，读一遍就知道它模拟了什么、没模拟什么。</p>
+<p lang="en"><strong>Why</strong>: Without a GPU, the emulation tells you the current version is right before you write the next optimisation. It is one header; reading it once tells you what it emulates and what it does not.</p>
+<pre data-lang="cpp" data-file="simt_cpu.h">// A small CPU stand-in for the parts of CUDA that reduce.cuh uses, so the kernels' logic
+// (indices, bounds, barriers, shuffles) can be checked on a machine with no NVIDIA GPU.
+// Each CUDA thread of a block is one std::thread; blocks run one after another.
+// It checks logic only: it says nothing about speed, and it is not the CUDA memory model.
+#pragma once
+#include &lt;barrier&gt;
+#include &lt;cstdio&gt;
+#include &lt;memory&gt;
+#include &lt;mutex&gt;
+#include &lt;thread&gt;
+#include &lt;vector&gt;
+
+#define __global__
+#define __device__
+#define __shared__ static          // one copy for the block; blocks run one at a time
+
+struct uint3_ { unsigned x = 0, y = 0, z = 0; };
+struct float4 { float x, y, z, w; };
+
+namespace simt {
+inline thread_local uint3_ thread_idx, block_idx;
+inline uint3_ block_dim, grid_dim;
+inline std::barrier&lt;&gt;* block_barrier = nullptr;
+inline std::vector&lt;std::unique_ptr&lt;std::barrier&lt;&gt;&gt;&gt; warp_barriers;
+inline std::vector&lt;float&gt; shuffle_slots;      // one slot per thread of the block
+inline std::mutex atomic_lock;
+}  // namespace simt
+
+#define threadIdx simt::thread_idx
+#define blockIdx simt::block_idx
+#define blockDim simt::block_dim
+#define gridDim simt::grid_dim
+
+inline void __syncthreads() { simt::block_barrier-&gt;arrive_and_wait(); }
+
+// Every lane of the warp must call it (full mask), as in CUDA.
+inline float __shfl_down_sync(unsigned mask, float v, int delta) {
+    if (mask != 0xffffffffu) { std::fprintf(stderr, "simt: only the full mask is supported\n"); std::abort(); }
+    unsigned t = threadIdx.x, warp = t / 32, lane = t % 32;
+    auto&amp; bar = *simt::warp_barriers[warp];
+    simt::shuffle_slots[t] = v;
+    bar.arrive_and_wait();
+    float r = (lane + delta &lt; 32) ? simt::shuffle_slots[t + delta] : v;
+    bar.arrive_and_wait();                     // nobody overwrites a slot before all have read
+    return r;
+}
+
+inline float atomicAdd(float* p, float v) {
+    std::lock_guard&lt;std::mutex&gt; g(simt::atomic_lock);
+    float old = *p; *p = old + v; return old;
+}
+
+namespace simt {
+template &lt;class... P, class... A&gt;
+void launch(void (*kernel)(P...), unsigned grid, unsigned block, A... args) {
+    grid_dim = {grid, 1, 1};
+    block_dim = {block, 1, 1};
+    shuffle_slots.assign(block, 0.0f);
+    for (unsigned b = 0; b &lt; grid; ++b) {
+        std::barrier&lt;&gt; bar(block);
+        block_barrier = &amp;bar;
+        warp_barriers.clear();
+        for (unsigned w = 0; w &lt; (block + 31) / 32; ++w)
+            warp_barriers.push_back(std::make_unique&lt;std::barrier&lt;&gt;&gt;(32));
+        std::vector&lt;std::thread&gt; threads;
+        for (unsigned t = 0; t &lt; block; ++t)
+            threads.emplace_back([=] { thread_idx = {t, 0, 0}; block_idx = {b, 0, 0}; kernel(args...); });
+        for (auto&amp; th : threads) th.join();
+        block_barrier = nullptr;
+    }
+}
+}  // namespace simt</pre>
+<p lang="zh-CN">测试程序对每种长度生成同一组随机数，逐个版本启动、和 double 精度的和比较：</p>
+<p lang="en">The test generates one set of random numbers per length, launches each version in turn, and compares it with the double-precision sum:</p>
+<pre data-lang="cpp" data-file="test_cpu.cpp">// Checks every version of reduce.cuh against a double-precision sum, on the CPU, through simt_cpu.h.
+// Build: g++ -std=c++20 -O1 -pthread test_cpu.cpp -o test_cpu
+#include "simt_cpu.h"
+#include "reduce.cuh"
+#include &lt;cmath&gt;
+#include &lt;cstdlib&gt;
+#include &lt;random&gt;
+
+using Kernel = void (*)(const float*, float*, int);
+struct Version { const char* name; Kernel k; int per_block; bool fixed_grid; };
+
+static const Version versions[] = {
+    {"v0_atomic", reduce_v0_atomic, BLOCK, false},
+    {"v1_interleaved", reduce_v1_interleaved, BLOCK, false},
+    {"v2_sequential", reduce_v2_sequential, BLOCK, false},
+    {"v3_shuffle", reduce_v3_shuffle, 2 * BLOCK, false},
+    {"v4_gridstride", reduce_v4_gridstride, 0, true},
+};
+
+int main() {
+    const int sizes[] = {1, 31, 256, 257, 1000, 4099, 65536 + 3};
+    std::mt19937 rng(42);
+    std::uniform_real_distribution&lt;float&gt; u(-1.0f, 1.0f);
+    int failures = 0;
+    for (int n : sizes) {
+        // over-allocate so a 16-byte-aligned float4 view is always valid
+        std::vector&lt;float4&gt; storage(n / 4 + 1);
+        float* x = reinterpret_cast&lt;float*&gt;(storage.data());
+        double exact = 0.0, abs_sum = 0.0;
+        for (int i = 0; i &lt; n; ++i) { x[i] = u(rng); exact += x[i]; abs_sum += std::fabs(x[i]); }
+        for (const Version&amp; v : versions) {
+            float out = 0.0f;
+            unsigned grid = v.fixed_grid ? 8u : unsigned((n + v.per_block - 1) / v.per_block);
+            simt::launch(v.k, grid, unsigned(BLOCK), static_cast&lt;const float*&gt;(x), &amp;out, n);
+            // float sums in a different order differ by rounding: allow 1e-6 of the sum of |x|
+            double err = std::fabs(out - exact), tol = 1e-6 * abs_sum + 1e-6;
+            bool ok = err &lt;= tol;
+            failures += !ok;
+            std::printf("%-15s n=%-6d grid=%-4u got=%12.6f exact=%12.6f err=%.2e %s\n",
+                        v.name, n, grid, out, exact, err, ok ? "ok" : "FAIL");
+        }
+    }
+    std::printf("%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
+    return failures ? 1 : 0;
+}</pre>
+<pre data-lang="sh">g++ -std=c++20 -O1 -pthread -Wall -Wextra test_cpu.cpp -o test_cpu &amp;&amp; ./test_cpu | grep -E "v0|v1|PASSED"</pre>
+<pre data-lang="text">v0_atomic       n=1      grid=1    got=   -0.250920 exact=   -0.250920 err=0.00e+00 ok
+v1_interleaved  n=1      grid=1    got=   -0.250920 exact=   -0.250920 err=0.00e+00 ok
+v0_atomic       n=31     grid=1    got=   -0.912386 exact=   -0.912386 err=2.98e-07 ok
+v1_interleaved  n=31     grid=1    got=   -0.912386 exact=   -0.912386 err=5.96e-08 ok
+v0_atomic       n=256    grid=1    got=  -12.620007 exact=  -12.620012 err=5.54e-06 ok
+v1_interleaved  n=256    grid=1    got=  -12.620012 exact=  -12.620012 err=1.79e-07 ok
+v0_atomic       n=257    grid=2    got=   14.612751 exact=   14.612747 err=3.87e-06 ok
+v1_interleaved  n=257    grid=2    got=   14.612747 exact=   14.612747 err=5.96e-08 ok
+v0_atomic       n=1000   grid=4    got=   -3.789658 exact=   -3.789661 err=3.40e-06 ok
+v1_interleaved  n=1000   grid=4    got=   -3.789662 exact=   -3.789661 err=1.37e-06 ok
+v0_atomic       n=4099   grid=17   got=   18.279234 exact=   18.279228 err=5.78e-06 ok
+v1_interleaved  n=4099   grid=17   got=   18.279230 exact=   18.279228 err=1.97e-06 ok
+v0_atomic       n=65539  grid=257  got=  -21.419975 exact=  -21.420061 err=8.57e-05 ok
+v1_interleaved  n=65539  grid=257  got=  -21.420055 exact=  -21.420061 err=5.54e-06 ok
+PASSED: 0 failure(s)</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：14 行全是 <code>ok</code>（参考答案的测试表里有五个版本，这里只看前两个）。<code>err</code> 一列 v0 往往比 v1 大：v0 按线程顺序一个一个加，误差随长度累积；树形归约把数分成大小相近的两半再加，误差小得多。这一点值得写进日志：更快的写法这次也更准。</p>
+<p lang="en"><strong>How you know</strong>: All 14 lines say <code>ok</code> (the reference test table holds all five versions; only the first two are shown here). In the <code>err</code> column v0 is usually larger than v1: v0 adds one value at a time, and the error accumulates with length, while the tree adds halves of similar size, which is far more accurate. Worth a line in the log: the faster form is also the more accurate one here.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：容差设成 0 或者 1e-7 这样的绝对值。float 的加法顺序一变，结果的最后几位就变；容差要按问题的规模定（这里是所有 |x| 之和的百万分之一），否则正确的版本也会报错。</p>
+<p lang="en"><strong>Common mistake</strong>: Setting the tolerance to 0 or to an absolute value such as 1e-7. Change the order of float additions and the last bits change; the tolerance must scale with the problem (here one millionth of the sum of |x|), or correct versions fail too.</p>
+</details>
+<h3 lang="zh-CN">B · v2 和 v3：用机器指令说明改了什么</h3><h3 lang="en">B · v2 and v3: show what changed with the machine instructions</h3>
+<p lang="zh-CN"><strong>要做到</strong>：加上 v2 和 v3，CPU 检查全部通过；日志里有 v1、v2、v3 的 <code>ptxas -v</code> 数字和关键指令数，并说明 v2 的改动在指令里怎么体现、v3 的 shuffle 在指令里是什么样子。</p>
+<p lang="en"><strong>Goal</strong>: add v2 and v3, with the CPU check passing; the log holds the <code>ptxas -v</code> figures and key instruction counts of v1, v2 and v3, and says how v2’s change shows in the instructions and what v3’s shuffles look like there.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：v3 的形状</span><span lang="en">Hint 1: the shape of v3</span></summary>
+<p lang="zh-CN">v3 每个块处理 <code>2 * blockDim.x</code> 个元素，所以块数减半；第二个元素 <code>x[i + blockDim.x]</code> 需要自己的边界检查。树循环的条件从 <code>k &gt; 0</code> 改成 <code>k &gt;= 32</code>，剩下的 32 个数交给 warp 0。</p>
+<p lang="en">v3’s blocks each take <code>2 * blockDim.x</code> elements, so there are half as many blocks; the second element <code>x[i + blockDim.x]</code> needs its own bound. The tree loop’s condition changes from <code>k &gt; 0</code> to <code>k &gt;= 32</code>, and warp 0 takes the remaining 32 values.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：B 部分</span><span lang="en">Step-by-step walkthrough: Part B</span></summary>
+<h4 lang="zh-CN">第 1 步 · 写 v2 和 v3</h4><h4 lang="en">Step 1 · Write v2 and v3</h4>
+<p lang="zh-CN"><strong>为什么</strong>：v2 只改一行条件，加法次数不变，所以它和 v1 之间的任何差别都来自「哪些线程干活」（背景 2）。v3 同时做两件事：加载时先加一次（块数减半），最后 5 层用 shuffle（少 5 次屏障和共享内存读写）。日志里要把这两件事分开写。</p>
+<p lang="en"><strong>Why</strong>: v2 changes one condition and keeps the number of additions, so any difference from v1 comes from which threads work (concept 2). v3 does two things at once: one add on load (half as many blocks) and shuffles for the last 5 levels (5 fewer barriers and shared-memory round trips). Keep the two apart in the log.</p>
+<pre data-lang="cpp" data-file="reduce.cuh (v2, v3)">// v2: sequential addressing. The active threads are 0..k-1, so whole warps drop out together.
+__global__ void reduce_v2_sequential(const float* x, float* out, int n) {
+    __shared__ float s[BLOCK];
+    int t = threadIdx.x;
+    int i = blockIdx.x * blockDim.x + t;
+    s[t] = (i &lt; n) ? x[i] : 0.0f;
+    __syncthreads();
+    for (int k = blockDim.x / 2; k &gt; 0; k &gt;&gt;= 1) {
+        if (t &lt; k) s[t] += s[t + k];
+        __syncthreads();
+    }
+    if (t == 0) atomicAdd(out, s[0]);
+}
+
+__device__ inline float warp_sum(float v) {
+    for (int d = 16; d &gt; 0; d &gt;&gt;= 1) v += __shfl_down_sync(0xffffffffu, v, d);
+    return v;   // lane 0 holds the sum of the warp
+}
+
+// v3: each thread adds two elements while loading (half the blocks), the tree stops at 32
+// values, and one warp finishes with shuffles: no shared memory, no __syncthreads for the last 5 levels.
+__global__ void reduce_v3_shuffle(const float* x, float* out, int n) {
+    __shared__ float s[BLOCK];
+    int t = threadIdx.x;
+    int i = blockIdx.x * (2 * blockDim.x) + t;
+    int b = blockDim.x;
+    float v = 0.0f;
+    if (i &lt; n) v = x[i];
+    if (i + b &lt; n) v += x[i + b];             // the second element has its own bound
+    s[t] = v;
+    __syncthreads();
+    for (int k = blockDim.x / 2; k &gt;= 32; k &gt;&gt;= 1) {
+        if (t &lt; k) s[t] += s[t + k];
+        __syncthreads();
+    }
+    if (t &lt; 32) {
+        v = warp_sum(s[t]);
+        if (t == 0) atomicAdd(out, v);
+    }
+}</pre>
+<pre data-lang="sh">./test_cpu | tail -1</pre>
+<pre data-lang="text">PASSED: 0 failure(s)</pre>
+<h4 lang="zh-CN">第 2 步 · 比较 ptxas 的报告</h4><h4 lang="en">Step 2 · Compare the ptxas reports</h4>
+<pre data-lang="sh">nvcc -O3 -arch=sm_75 -Xptxas -v bench.cu -o bench 2&gt;&amp;1 | grep -A1 -E "v1_|v2_|v3_" | grep -E "Compiling|registers"</pre>
+<p lang="zh-CN">数字见热身第 3 步：v1 15 个寄存器、v2 10 个、v3 12 个；三者都是 1024 字节共享内存、1 个屏障。</p>
+<p lang="en">The figures are in warm-up step 3: v1 15 registers, v2 10, v3 12; all three use 1024 bytes of shared memory and 1 barrier.</p>
+<h4 lang="zh-CN">第 3 步 · 数机器指令</h4><h4 lang="en">Step 3 · Count the machine instructions</h4>
+<p lang="zh-CN"><strong>为什么</strong>：寄存器数说明不了 v1 慢在哪里，指令可以。把每个内核的指令行数和关键指令数出来，写进日志的「证据」一栏。</p>
+<p lang="en"><strong>Why</strong>: A register count cannot show where v1 is slow; the instructions can. Count each kernel’s instruction lines and key instructions, and put them in the log’s “evidence” column.</p>
+<pre data-lang="sh" data-file="count_sass.sh">#!/bin/sh
+# Count the key SASS instructions of each kernel in a CUDA binary: global loads (LDG),
+# barriers (BAR), warp shuffles (SHFL) and reductions/atomics to memory (RED, ATOM).
+# Usage: sh count_sass.sh bench    (static counts: an instruction inside a loop counts once)
+cuobjdump -sass "$1" | awk '
+  /Function :/ { f = $3; sub(/^_Z[0-9]+/, "", f); sub(/PKfPfi$/, "", f) }
+  /\*\/ / { for (i = 1; i &lt;= NF; i++) if ($i ~ /^(LDG|BAR|SHFL|RED|ATOM)/) { c[f " " $i]++; break } }
+  END { for (k in c) print k, c[k] }' | sort</pre>
+<pre data-lang="sh">sh count_sass.sh bench</pre>
+<pre data-lang="text">reduce_v0_atomic LDG.E.SYS 1
+reduce_v0_atomic RED.E.ADD.F32.FTZ.RN.STRONG.GPU 1
+reduce_v1_interleaved BAR.SYNC 2
+reduce_v1_interleaved LDG.E.SYS 1
+reduce_v1_interleaved RED.E.ADD.F32.FTZ.RN.STRONG.GPU 1
+reduce_v2_sequential BAR.SYNC 2
+reduce_v2_sequential LDG.E.SYS 1
+reduce_v2_sequential RED.E.ADD.F32.FTZ.RN.STRONG.GPU 1
+reduce_v3_shuffle BAR.SYNC 2
+reduce_v3_shuffle LDG.E.SYS 2
+reduce_v3_shuffle RED.E.ADD.F32.FTZ.RN.STRONG.GPU 1
+reduce_v3_shuffle SHFL.DOWN 5
+reduce_v4_gridstride BAR.SYNC 1
+reduce_v4_gridstride LDG.E.128.SYS 5
+reduce_v4_gridstride LDG.E.SYS 5
+reduce_v4_gridstride RED.E.ADD.F32.FTZ.RN.STRONG.GPU 1
+reduce_v4_gridstride SHFL.DOWN 10</pre>
+<pre data-lang="sh">cuobjdump -sass bench | awk '/Function :/{f=$3} /\*\/ /{for(i=1;i&lt;=NF;i++) if($i ~ /^[A-Z][A-Z0-9.]+$/ &amp;&amp; $i!="PT"){c[f]++; break}} END{for(k in c) print k,c[k]}' | sort</pre>
+<pre data-lang="text">_Z16reduce_v0_atomicPKfPfi 13
+_Z17reduce_v3_shufflePKfPfi 53
+_Z20reduce_v2_sequentialPKfPfi 34
+_Z20reduce_v4_gridstridePKfPfi 194
+_Z21reduce_v1_interleavedPKfPfi 62</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：v1 有 62 行指令，v2 只有 34 行，而加载、屏障、原子指令的数目完全一样。多出来的是取模：v1 的指令里有 <code>IABS</code> 和 <code>IMAD.HI.U32</code>，这是编译器把 <code>t % (2 * stride)</code> 展开成的整数除法序列，v2 里没有。v3 有 2 条全局加载（加载时先加一次）和 5 条 <code>SHFL.DOWN</code>。这些都是静态计数：循环里的一条指令只算一次，实际执行次数要乘循环次数。</p>
+<p lang="en"><strong>How you know</strong>: v1 has 62 instruction lines, v2 only 34, while the counts of loads, barriers and atomics are identical. The difference is the modulo: v1’s instructions include <code>IABS</code> and <code>IMAD.HI.U32</code>, the integer-division sequence the compiler makes of <code>t % (2 * stride)</code>, and v2 has none. v3 has 2 global loads (the add on load) and 5 <code>SHFL.DOWN</code>s. These are static counts: an instruction inside a loop counts once, and how often it runs is that times the trip count.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：把静态指令数当成运行时间。指令少不等于快：v4 有 194 行，却是最快的候选，因为它的循环被展开了，每次迭代读的字节多得多。指令数是「编译器做了什么」的证据，速度只能在 GPU 上测。</p>
+<p lang="en"><strong>Common mistake</strong>: Taking static instruction counts for run time. Fewer instructions is not faster: v4 has 194 lines yet is the fastest candidate, because its loop is unrolled and each iteration reads far more bytes. Instruction counts are evidence of what the compiler did; speed can only be measured on a GPU.</p>
+</details>
+<h3 lang="zh-CN">C · v4：固定网格、16 字节加载</h3><h3 lang="en">C · v4: a fixed grid and 16-byte loads</h3>
+<p lang="zh-CN"><strong>要做到</strong>：加上 v4，CPU 检查在所有长度上通过（包括不是 4 的倍数的长度）；日志里说明为什么它的寄存器多了、全局加载指令变成了什么。</p>
+<p lang="en"><strong>Goal</strong>: add v4, with the CPU check passing at every length (including those that are not multiples of 4); the log says why its register count went up and what its global-load instructions became.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：v4 的结构</span><span lang="en">Hint 1: the structure of v4</span></summary>
+<p lang="zh-CN">先处理 <code>n / 4</code> 个 <code>float4</code>，再用第二个跨步循环处理最后 <code>n % 4</code> 个 float。块内归约分两级：每个 warp 用 shuffle 得到一个数，写进 <code>warp_sums[BLOCK / 32]</code>，屏障之后 warp 0 再 shuffle 一次。</p>
+<p lang="en">First handle <code>n / 4</code> <code>float4</code>s, then a second stride loop for the last <code>n % 4</code> floats. The block reduction has two levels: each warp shuffles down to one value and writes it into <code>warp_sums[BLOCK / 32]</code>; after a barrier, warp 0 shuffles once more.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：C 部分</span><span lang="en">Step-by-step walkthrough: Part C</span></summary>
+<h4 lang="zh-CN">第 1 步 · 写 v4</h4><h4 lang="en">Step 1 · Write v4</h4>
+<p lang="zh-CN"><strong>为什么</strong>：v0 到 v3 的块数跟着 n 走，每个块的固定开销（启动、整棵树、一次原子加）都要付一次。v4 让每个线程先在寄存器里加很多个数，固定开销只付 320 次；<code>float4</code> 把加载指令减到四分之一。</p>
+<p lang="en"><strong>Why</strong>: v0 to v3 scale the block count with n, and every block pays the fixed cost (launch, the whole tree, one atomic add). v4 has each thread add many values in a register first, so the fixed cost is paid only 320 times; <code>float4</code> cuts the load instructions to a quarter.</p>
+<pre data-lang="cpp" data-file="reduce.cuh (v4)">// v4: a fixed grid that strides over the whole array with 16-byte loads (float4), a running sum
+// in a register, then shuffles within each warp and once more across the block's warps.
+// x must be 16-byte aligned (cudaMalloc guarantees 256).
+__global__ void reduce_v4_gridstride(const float* x, float* out, int n) {
+    __shared__ float warp_sums[BLOCK / 32];
+    int t = threadIdx.x;
+    int gid = blockIdx.x * blockDim.x + t;
+    int threads = gridDim.x * blockDim.x;
+    const float4* x4 = reinterpret_cast&lt;const float4*&gt;(x);
+    int n4 = n / 4;
+    float v = 0.0f;
+    for (int j = gid; j &lt; n4; j += threads) {
+        float4 q = x4[j];
+        v += (q.x + q.y) + (q.z + q.w);
+    }
+    for (int j = 4 * n4 + gid; j &lt; n; j += threads) v += x[j];   // the last n % 4 elements
+    v = warp_sum(v);
+    int lane = t % 32, warp = t / 32;
+    if (lane == 0) warp_sums[warp] = v;
+    __syncthreads();
+    if (warp == 0) {
+        v = (lane &lt; BLOCK / 32) ? warp_sums[lane] : 0.0f;
+        v = warp_sum(v);
+        if (lane == 0) atomicAdd(out, v);
+    }
+}</pre>
+<pre data-lang="sh">./test_cpu | grep -E "v4|PASSED"</pre>
+<pre data-lang="text">v4_gridstride   n=1      grid=8    got=   -0.250920 exact=   -0.250920 err=0.00e+00 ok
+v4_gridstride   n=31     grid=8    got=   -0.912386 exact=   -0.912386 err=1.79e-07 ok
+v4_gridstride   n=256    grid=8    got=  -12.620012 exact=  -12.620012 err=1.79e-07 ok
+v4_gridstride   n=257    grid=8    got=   14.612748 exact=   14.612747 err=1.01e-06 ok
+v4_gridstride   n=1000   grid=8    got=   -3.789660 exact=   -3.789661 err=5.36e-07 ok
+v4_gridstride   n=4099   grid=8    got=   18.279226 exact=   18.279228 err=1.85e-06 ok
+v4_gridstride   n=65539  grid=8    got=  -21.420050 exact=  -21.420061 err=1.13e-05 ok
+PASSED: 0 failure(s)</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：七种长度全部 <code>ok</code>，包括 1、31、257、4099、65539 这些不是 4 的倍数的长度，说明末尾的第二个循环生效了。测试里 v4 的网格固定为 8 个块，CPU 模拟跑得快；GPU 上 <code>bench.cu</code> 用「SM 数 × 8」。</p>
+<p lang="en"><strong>How you know</strong>: All seven lengths are <code>ok</code>, including 1, 31, 257, 4099 and 65539, which are not multiples of 4, so the second loop at the end works. The test fixes v4’s grid at 8 blocks to keep the CPU emulation quick; on a GPU <code>bench.cu</code> uses “SMs × 8”.</p>
+<h4 lang="zh-CN">第 2 步 · 读证据</h4><h4 lang="en">Step 2 · Read the evidence</h4>
+<p lang="zh-CN"><code>ptxas -v</code>：27 个寄存器、32 字节共享内存（热身第 3 步）。<code>count_sass.sh</code>：5 条 <code>LDG.E.128</code>、5 条 <code>LDG.E</code>、10 条 <code>SHFL.DOWN</code>、1 个屏障（B 部分第 3 步的表）。</p>
+<p lang="en"><code>ptxas -v</code>: 27 registers, 32 bytes of shared memory (warm-up step 3). <code>count_sass.sh</code>: 5 <code>LDG.E.128</code>, 5 <code>LDG.E</code>, 10 <code>SHFL.DOWN</code>, 1 barrier (the table in Part B step 3).</p>
+<p lang="zh-CN"><strong>怎么确认</strong>：<code>LDG.E.128</code> 就是一次读 16 字节的 <code>float4</code> 加载；源代码里只有一处 <code>x4[j]</code>，机器指令里却有 5 条，说明编译器把跨步循环展开了（这是从指令推断的，具体怎么拆分可以在 SASS 里看循环的结构）。展开后同时在飞的加载更多，每个都要寄存器接住，这很可能就是寄存器涨到 27 个的原因。10 条 shuffle 是两次 <code>warp_sum</code> 各 5 条。27 个寄存器 × 256 线程远低于一个 SM 的寄存器上限，所以不影响占用率：这一句也写进日志。</p>
+<p lang="en"><strong>How you know</strong>: <code>LDG.E.128</code> is the 16-byte <code>float4</code> load; the source has a single <code>x4[j]</code> yet the machine code has 5, so the compiler unrolled the stride loop (an inference from the instructions; the loop’s structure in the SASS shows exactly how it was split). Unrolling puts more loads in flight at once, each needing registers to land in, which is most likely why registers rose to 27. The 10 shuffles are two <code>warp_sum</code>s of 5 each. 27 registers × 256 threads is far below an SM’s register limit, so occupancy is not affected: put that sentence in the log too.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：忘了 <code>float4</code> 要求 16 字节对齐。<code>cudaMalloc</code> 返回的指针没问题，但如果你把 <code>x + 1</code> 传进来（比如只求后半段的和），<code>float4</code> 加载就是未对齐访问，在 GPU 上直接报错。测试里用 <code>std::vector&lt;float4&gt;</code> 分配，就是为了保证对齐。</p>
+<p lang="en"><strong>Common mistake</strong>: Forgetting that <code>float4</code> needs 16-byte alignment. A pointer from <code>cudaMalloc</code> is fine, but pass <code>x + 1</code> (say, to sum the second half) and the <code>float4</code> load is misaligned, which is an error on a GPU. The test allocates through <code>std::vector&lt;float4&gt;</code> precisely to guarantee alignment.</p>
+</details>
+<h3 lang="zh-CN">D · 故意改坏，看哪种检查抓得到</h3><h3 lang="en">D · Break it on purpose, and see which check catches it</h3>
+<p lang="zh-CN"><strong>要做到</strong>：分别做两处修改，各用普通编译和 AddressSanitizer 跑一次，记下结果，再改回来。第一处：v3 去掉第二个元素的边界检查。第二处：v4 删掉处理末尾 n % 4 个元素的循环。</p>
+<p lang="en"><strong>Goal</strong>: make two changes, one at a time, run each with a plain build and with AddressSanitizer, record the results, then undo it. First: drop v3’s bound on the second element. Second: delete v4’s loop over the last n % 4 elements.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：先预测</span><span lang="en">Hint 1: predict first</span></summary>
+<p lang="zh-CN">先预测：第一处是越界<strong>读</strong>，读到的是数组后面的内存，值是什么全凭运气；第二处是<strong>漏读</strong>，结果一定少了几个数。哪一个靠比较结果一定能抓到？</p>
+<p lang="en">Predict first: the first is an out-of-bounds <strong>read</strong>, picking up whatever memory follows the array, so the value is luck; the second <strong>skips</strong> elements, so the sum is always missing a few. Which can a value comparison always catch?</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：D 部分</span><span lang="en">Step-by-step walkthrough: Part D</span></summary>
+<h4 lang="zh-CN">第 1 步 · 第一处：v3 越界读</h4><h4 lang="en">Step 1 · First mistake: v3 reads out of bounds</h4>
+<p lang="zh-CN"><strong>为什么</strong>：越界读是 GPU 内核里最常见、也最难靠结果发现的错误：读到的值可能恰好是 0，测试就过了。CPU 模拟加 AddressSanitizer 相当于 GPU 上的 <code>compute-sanitizer --tool memcheck</code>（这个工具要在 GPU 上跑，本页<strong>未运行</strong>）。</p>
+<p lang="en"><strong>Why</strong>: An out-of-bounds read is the most common GPU-kernel bug and the hardest to see from results: the value read may happen to be 0, and the test passes. The CPU emulation with AddressSanitizer plays the role of <code>compute-sanitizer --tool memcheck</code> on a GPU (that tool needs a GPU; <strong>not run</strong> on this page).</p>
+<pre data-lang="sh">sed -i 's|    if (i + b &lt; n) v += x\[i + b\];             // the second element has its own bound|    v += x[i + b];|' reduce.cuh
+g++ -std=c++20 -O1 -pthread test_cpu.cpp -o test_cpu &amp;&amp; ./test_cpu | grep -E "v3|FAILED|PASSED"</pre>
+<pre data-lang="text">v3_shuffle      n=1      grid=1    got=14617187800388496796141576898559868928.000000 exact=   -0.250920 err=1.46e+37 FAIL
+v3_shuffle      n=31     grid=1    got=14644345946847786382839242268031844352.000000 exact=   -0.912386 err=1.46e+37 FAIL
+v3_shuffle      n=256    grid=1    got=66056745435243339168562181403609923584.000000 exact=  -12.620012 err=6.61e+37 FAIL
+v3_shuffle      n=257    grid=1    got=21978952037358718048228743067086094336.000000 exact=   14.612747 err=2.20e+37 FAIL
+v3_shuffle      n=1000   grid=2    got=   -3.789660 exact=   -3.789661 err=1.01e-06 ok
+v3_shuffle      n=4099   grid=9    got=51514754668460380940517388939192958976.000000 exact=   18.279228 err=5.15e+37 FAIL
+v3_shuffle      n=65539  grid=129  got=  -21.420061 exact=  -21.420061 err=1.79e-07 ok
+FAILED: 5 failure(s)</pre>
+<p lang="zh-CN">七种长度里五种失败，<strong>两种通过了</strong>（1000 和 65539）：越界读到的内存碰巧没有把结果推出容差。换一台机器、换一个分配器，通过的长度可能不同。再用 AddressSanitizer（下面输出里作者机器上的目录已换成容器里的 <code>/w/</code>，其余原样）：</p>
+<p lang="en">Five of the seven lengths fail and <strong>two pass</strong> (1000 and 65539): the memory read out of bounds happened not to push the result outside the tolerance. On another machine or allocator, a different set might pass. Now with AddressSanitizer (in the output below, the author’s directory is replaced by the container’s <code>/w/</code>; the rest is as printed):</p>
+<pre data-lang="sh">g++ -std=c++20 -O1 -g -pthread -fsanitize=address,undefined test_cpu.cpp -o test_asan &amp;&amp; ./test_asan</pre>
+<pre data-lang="text">==1752==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x502000000410 at pc 0x562f2aca2dd4 bp 0x7f4016abcb50 sp 0x7f4016abcb40
+READ of size 4 at 0x502000000410 thread T769
+    #0 0x562f2aca2dd3 in reduce_v3_shuffle(float const*, float*, int) /w/reduce.cuh:57
+    #1 0x562f2aca6a7d in simt::launch&lt;float const*, float*, int, float const*, float*, int&gt;(void (*)(float const*, float*, int), unsigned int, unsigned int, float const*, float*, int)::{lambda()#1}::operator()() const /w/simt_cpu.h:67
+…
+SUMMARY: AddressSanitizer: heap-buffer-overflow /w/reduce.cuh:57 in reduce_v3_shuffle(float const*, float*, int)</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：AddressSanitizer 在第一次越界时就停下，直接指出文件和行号（<code>reduce.cuh:57</code>，就是被改掉的那一行）。日志里要写的结论：结果比较只能<strong>有时</strong>抓到越界读，内存检查工具每次都能抓到；所以 GPU 上也要用 <code>compute-sanitizer</code> 跑一遍，而不是只看结果对不对。</p>
+<p lang="en"><strong>How you know</strong>: AddressSanitizer stops at the first out-of-bounds read and names the file and line (<code>reduce.cuh:57</code>, the line that was changed). The conclusion for the log: comparing results catches an out-of-bounds read only <strong>sometimes</strong>, a memory checker catches it every time; so on a GPU, run <code>compute-sanitizer</code> too, rather than only checking that results are right.</p>
+<pre data-lang="sh">git checkout reduce.cuh</pre>
+<p lang="zh-CN"><strong>常见错误</strong>：在 AddressSanitizer 的报告里只看第一行。第一行说是什么错（heap-buffer-overflow，读 4 字节），往下第一个 <code>#0</code> 说在哪里；中间那些 <code>std::thread</code> 的帧是模拟的外壳，可以跳过。</p>
+<p lang="en"><strong>Common mistake</strong>: Reading only the first line of the AddressSanitizer report. The first line says what went wrong (heap-buffer-overflow, a 4-byte read), the first <code>#0</code> below it says where; the <code>std::thread</code> frames in between are the emulation’s shell and can be skipped.</p>
+<h4 lang="zh-CN">第 2 步 · 第二处：v4 漏掉末尾</h4><h4 lang="en">Step 2 · Second mistake: v4 drops the tail</h4>
+<pre data-lang="sh">sed -i 's|    for (int j = 4 \* n4 + gid; j &lt; n; j += threads) v += x\[j\];   // the last n % 4 elements||' reduce.cuh
+g++ -std=c++20 -O1 -pthread test_cpu.cpp -o test_cpu &amp;&amp; ./test_cpu | grep -E "FAIL"</pre>
+<pre data-lang="text">v4_gridstride   n=1      grid=8    got=    0.000000 exact=   -0.250920 err=2.51e-01 FAIL
+v4_gridstride   n=31     grid=8    got=   -1.498581 exact=   -0.912386 err=5.86e-01 FAIL
+v4_gridstride   n=257    grid=8    got=   13.878604 exact=   14.612747 err=7.34e-01 FAIL
+v4_gridstride   n=4099   grid=8    got=   18.108385 exact=   18.279228 err=1.71e-01 FAIL
+v4_gridstride   n=65539  grid=8    got=  -19.489950 exact=  -21.420061 err=1.93e+00 FAIL
+FAILED: 5 failure(s)</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：五个长度失败，正好是不是 4 的倍数的那五个（1、31、257、4099、65539）；256 和 1000 是 4 的倍数，不受影响。漏读每次都少同样几个数，比较结果一定抓得到，前提是测试里有不是 4 的倍数的长度：如果只测 2<sup>24</sup>，这个错误永远发现不了。</p>
+<p lang="en"><strong>How you know</strong>: Five lengths fail, exactly the five that are not multiples of 4 (1, 31, 257, 4099, 65539); 256 and 1000 are multiples of 4 and unaffected. A skipped element is missing every time, so a value comparison always catches it, provided the test has lengths that are not multiples of 4: test only 2<sup>24</sup> and this bug is never found.</p>
+<pre data-lang="sh">git checkout reduce.cuh</pre>
+</details>
+<h3 lang="zh-CN">E · 字节账、GPU 计时和日志</h3><h3 lang="en">E · The byte count, GPU timing and the log</h3>
+<p lang="zh-CN"><strong>要做到</strong>：日志里有 210 µs 的下限和你对五个版本快慢顺序的预测；按验收标准 5 选一条路线；<code>LOG.md</code> 写完。</p>
+<p lang="en"><strong>Goal</strong>: the log holds the 210 µs bound and your predicted ordering of the five versions; take one of the routes in acceptance criterion 5; finish <code>LOG.md</code>.</p>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：E 部分</span><span lang="en">Step-by-step walkthrough: Part E</span></summary>
+<h4 lang="zh-CN">第 1 步 · 先写预测</h4><h4 lang="en">Step 1 · Write the prediction first</h4>
+<p lang="zh-CN"><strong>为什么</strong>：在看到 GPU 数字之前把预测写下来，测完再对照，日志才有说服力：预测对了说明你的模型对；预测错了，错在哪里正是最值得写的一段。</p>
+<p lang="en"><strong>Why</strong>: Write the prediction down before seeing GPU numbers and compare afterwards; that is what makes a log convincing: a right prediction shows your model works, and where a wrong one went wrong is the most valuable paragraph to write.</p>
+<pre data-lang="sh">python3 -c "n=1&lt;&lt;24; b=n*4; print(b, 'bytes =', b/2**20, 'MiB; at 320 GB/s &gt;=', round(b/320e9*1e6,1), 'us')"</pre>
+<pre data-lang="text">67108864 bytes = 64.0 MiB; at 320 GB/s &gt;= 209.7 us</pre>
+<p lang="zh-CN">一个合理的预测（作者的，<strong>未经 GPU 验证</strong>）：v0 最慢，65,536 个块的 1,600 多万次原子加都打在同一个地址上；v1 &lt; v2 &lt; v3 依次变快；v4 最接近 210 µs。你可以有不同的预测，只要写出理由。</p>
+<p lang="en">One reasonable prediction (the author’s, <strong>not checked on a GPU</strong>): v0 is slowest, its 16 million-plus atomic adds from 65,536 blocks all hitting one address; v1 &lt; v2 &lt; v3 get faster in turn; v4 comes closest to 210 µs. Yours may differ, as long as you write down why.</p>
+<h4 lang="zh-CN">第 2 步 · GPU 路线：在 Colab 上跑</h4><h4 lang="en">Step 2 · GPU route: run it on Colab</h4>
+<p lang="zh-CN">在 Colab 里选 T4 运行时，把 <code>reduce.cuh</code> 和 <code>bench.cu</code> 传上去（或者 <code>git clone</code> 你的仓库），在 notebook 的单元格里：</p>
+<p lang="en">In Colab, pick a T4 runtime, upload <code>reduce.cuh</code> and <code>bench.cu</code> (or <code>git clone</code> your repository), and in a notebook cell:</p>
+<pre data-lang="sh">!nvidia-smi --query-gpu=name,driver_version --format=csv
+!nvcc -O3 -arch=sm_75 bench.cu -o bench &amp;&amp; ./bench</pre>
+<pre data-lang="cpp" data-file="bench.cu">// Times every version of reduce.cuh on an NVIDIA GPU and checks each result against a
+// double-precision sum on the host. Build for the T4 (Colab):  nvcc -O3 -arch=sm_75 bench.cu -o bench
+#include "reduce.cuh"
+#include &lt;cmath&gt;
+#include &lt;cstdio&gt;
+#include &lt;cstdlib&gt;
+#include &lt;random&gt;
+#include &lt;vector&gt;
+
+#define CHECK(call) do { cudaError_t e = (call); if (e != cudaSuccess) { \
+    std::fprintf(stderr, "%s:%d %s\n", __FILE__, __LINE__, cudaGetErrorString(e)); std::exit(1); } } while (0)
+
+using Kernel = void (*)(const float*, float*, int);
+struct Version { const char* name; Kernel k; int per_block; };
+
+int main(int argc, char** argv) {
+    int n = argc &gt; 1 ? std::atoi(argv[1]) : (1 &lt;&lt; 24);      // 16 Mi floats = 64 MiB
+    double peak_gbps = argc &gt; 2 ? std::atof(argv[2]) : 320.0; // T4 data sheet; pass another for another card
+    cudaDeviceProp prop;
+    CHECK(cudaGetDeviceProperties(&amp;prop, 0));
+    std::printf("%s, %d SMs, n = %d (%.1f MiB)\n", prop.name, prop.multiProcessorCount, n, n * 4.0 / (1 &lt;&lt; 20));
+
+    std::vector&lt;float&gt; h(n);
+    std::mt19937 rng(42);
+    std::uniform_real_distribution&lt;float&gt; u(-1.0f, 1.0f);
+    double exact = 0.0, abs_sum = 0.0;
+    for (int i = 0; i &lt; n; ++i) { h[i] = u(rng); exact += h[i]; abs_sum += std::fabs(h[i]); }
+
+    float *x, *out;
+    CHECK(cudaMalloc(&amp;x, n * sizeof(float)));
+    CHECK(cudaMalloc(&amp;out, sizeof(float)));
+    CHECK(cudaMemcpy(x, h.data(), n * sizeof(float), cudaMemcpyHostToDevice));
+
+    // v4 uses a fixed grid: enough blocks to fill every SM several times over
+    int v4_grid = prop.multiProcessorCount * 8;
+    const Version versions[] = {
+        {"v0_atomic", reduce_v0_atomic, BLOCK},
+        {"v1_interleaved", reduce_v1_interleaved, BLOCK},
+        {"v2_sequential", reduce_v2_sequential, BLOCK},
+        {"v3_shuffle", reduce_v3_shuffle, 2 * BLOCK},
+        {"v4_gridstride", reduce_v4_gridstride, 0},
+    };
+    cudaEvent_t start, stop;
+    CHECK(cudaEventCreate(&amp;start));
+    CHECK(cudaEventCreate(&amp;stop));
+    std::printf("%-15s %10s %10s %8s %10s\n", "version", "time us", "GB/s", "of peak", "rel err");
+    for (const Version&amp; v : versions) {
+        int grid = v.per_block ? (n + v.per_block - 1) / v.per_block : v4_grid;
+        float best_ms = 1e30f, result = 0.0f;
+        for (int rep = 0; rep &lt; 20; ++rep) {           // the first run also warms up; keep the best
+            CHECK(cudaMemset(out, 0, sizeof(float)));
+            CHECK(cudaEventRecord(start));
+            v.k&lt;&lt;&lt;grid, BLOCK&gt;&gt;&gt;(x, out, n);
+            CHECK(cudaEventRecord(stop));
+            CHECK(cudaEventSynchronize(stop));
+            CHECK(cudaGetLastError());
+            float ms;
+            CHECK(cudaEventElapsedTime(&amp;ms, start, stop));
+            if (ms &lt; best_ms) best_ms = ms;
+            CHECK(cudaMemcpy(&amp;result, out, sizeof(float), cudaMemcpyDeviceToHost));
+        }
+        double gbps = n * 4.0 / (best_ms * 1e-3) / 1e9;
+        double rel = std::fabs(result - exact) / abs_sum;
+        std::printf("%-15s %10.1f %10.1f %7.0f%% %10.1e%s\n", v.name, best_ms * 1e3, gbps,
+                    100.0 * gbps / peak_gbps, rel, rel &gt; 1e-6 ? "  WRONG" : "");
+    }
+    CHECK(cudaFree(x));
+    CHECK(cudaFree(out));
+    return 0;
+}</pre>
+<p lang="zh-CN">输出是这个形状。作者没有运行，下面只有格式，没有数字（<strong>未运行</strong>）：</p>
+<p lang="en">The output has this shape. The author did not run it, so only the format is shown, no numbers (<strong>not run</strong>):</p>
+<pre data-lang="text">Tesla T4, 40 SMs, n = 16777216 (64.0 MiB)
+version            time us       GB/s  of peak    rel err
+v0_atomic                …          …        …%         …
+v1_interleaved           …          …        …%         …
+v2_sequential            …          …        …%         …
+v3_shuffle               …          …        …%         …
+v4_gridstride            …          …        …%         …</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：每一行的 <code>rel err</code> 都不超过 1e-6，没有 <code>WRONG</code>。时间取 20 次里最好的一次；跑两遍，看最后一列的末位会不会变（背景 4：原子加的顺序不固定）。把整张表和 <code>nvidia-smi</code> 的那一行贴进日志，和预测逐条对照。</p>
+<p lang="en"><strong>How you know</strong>: Every row’s <code>rel err</code> is at most 1e-6, and no row says <code>WRONG</code>. Time is the best of 20 runs; run it twice and see whether the last digits of the final column change (concept 4: atomic adds land in no fixed order). Paste the whole table and the <code>nvidia-smi</code> line into the log, and compare with the prediction line by line.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：只跑一次、在 notebook 里第一次调用就计时。第一次启动包含 CUDA 上下文初始化和模块加载，比后面的慢得多；<code>bench.cu</code> 每个版本跑 20 次取最好的一次，就是为了避开这一点。Colab 的 GPU 和别人共享主机，数字会有波动，日志里写明这一点。</p>
+<p lang="en"><strong>Common mistake</strong>: Timing the first call in the notebook, once. The first launch includes CUDA context creation and module loading and is far slower than the rest; <code>bench.cu</code> runs each version 20 times and keeps the best for exactly that reason. Colab’s GPU shares a host with others and the numbers wobble; say so in the log.</p>
+<h4 lang="zh-CN">第 3 步 · 本地路线</h4><h4 lang="en">Step 3 · Local route</h4>
+<p lang="zh-CN">没有可用的 GPU 时，日志的「结果」一栏写<strong>未测</strong>，只保留第 1 步的预测和 A 到 D 部分的证据。这样也算完成：面试里说清楚「我验证了什么、哪些还没测、我预测会是什么样」，本身就是工程判断。</p>
+<p lang="en">With no GPU available, the log’s “result” column says <strong>not measured</strong>, and keeps only step 1’s prediction and the evidence from Parts A to D. That counts as done: being able to say in an interview “here is what I verified, here is what is not measured yet, and here is what I predict” is engineering judgement in itself.</p>
+</details>
+
+  <h2 id="writeup" lang="zh-CN">怎么写</h2><h2 id="writeup-en" lang="en">Writing it up</h2>
+<p lang="zh-CN"><code>LOG.md</code> 每个版本一节，固定五栏。下面是 v2 那一节的骨架，数字来自本页的真实输出，GPU 时间留空：</p>
+<p lang="en"><code>LOG.md</code> has one section per version with five fixed fields. Below is the skeleton of v2’s section, with figures from this page’s real output and the GPU time left blank:</p>
+<pre data-lang="text" data-file="LOG.md">## v2 · sequential addressing
+
+Hypothesis: v1 is slowed by divergence (every warp stays busy at every level)
+            and by the modulo in its condition.
+Change:     `if (t % (2 * stride) == 0)` -&gt; `if (t &lt; k)`, k halving from 128.
+            Same number of additions.
+Evidence:   ptxas: 10 registers (v1: 15), 1024 B smem, 1 barrier.
+            SASS: 34 instruction lines (v1: 62); IABS / IMAD.HI.U32 gone;
+            loads, barriers and RED unchanged.
+            CPU check: 7/7 lengths ok.
+Result:     T4: ___ us, ___ GB/s (___% of 320)   | or: not measured
+Conclusion: ...
+
+## Next
+- Pick v4's grid from occupancy rather than "SMs x 8"; sweep 2..32 blocks per SM.
+- Replace the final atomicAdd with a second small kernel to get a deterministic sum.
+- Compare with cub::DeviceReduce::Sum as the ceiling.</pre>
+<p lang="zh-CN">最后一节「下一步」体现你的判断：比如确定性的求和（不用原子加，改成两趟内核）在训练和调试里为什么重要；或者拿 CUB 的 <code>DeviceReduce</code> 当上限，像 Phase 4 拿 cuBLAS 当矩阵乘的上限那样。</p>
+<p lang="en">The last section, “Next”, shows your judgement: for instance, why a deterministic sum (two kernel passes instead of atomics) matters in training and debugging; or using CUB’s <code>DeviceReduce</code> as the ceiling, the way Phase 4 used cuBLAS for matrix multiply.</p>
+
+  <h2 id="quiz" lang="zh-CN">自测</h2><h2 id="quiz-en" lang="en">Self-check</h2>
+<form class="quiz" data-quiz="gpu/practical-1">
+  <div class="q" data-answer="b">
+    <p lang="zh-CN">1. v1 和 v2 做的加法次数一样多。v2 为什么应该更快？</p><p lang="en">1. v1 and v2 do the same number of additions. Why should v2 be faster?</p>
+    <label><input type="radio" name="q1" value="a"> <span lang="zh-CN">v2 用的共享内存更少</span><span lang="en">v2 uses less shared memory</span></label>
+    <label><input type="radio" name="q1" value="b"> <span lang="zh-CN">v2 让干活的线程集中在编号最小的 warp 里，空闲的 warp 整个跳过；而且没有取模运算</span><span lang="en">v2 packs the working threads into the lowest-numbered warps so idle warps skip entirely, and it has no modulo</span></label>
+    <label><input type="radio" name="q1" value="c"> <span lang="zh-CN">v2 少用了一个屏障</span><span lang="en">v2 uses one barrier fewer</span></label>
+    <div class="why" hidden><span lang="zh-CN">两者共享内存和屏障相同（ptxas 报告）。差别在分支发散，以及 v1 里 IABS、IMAD.HI 这样的整数除法指令：62 行对 34 行。</span><span lang="en">Shared memory and barriers are the same (the ptxas report). The difference is divergence, plus v1’s integer-division instructions such as IABS and IMAD.HI: 62 lines against 34.</span></div>
+  </div>
+  <div class="q" data-answer="c">
+    <p lang="zh-CN">2. v3 去掉第二个元素的边界检查后，普通编译的测试在 1000 和 65539 两个长度上仍然通过。说明了什么？</p><p lang="en">2. With v3’s second bound removed, the plain test still passes at lengths 1000 and 65539. What does that show?</p>
+    <label><input type="radio" name="q2" value="a"> <span lang="zh-CN">这两个长度下越界读是安全的</span><span lang="en">The out-of-bounds read is safe at those lengths</span></label>
+    <label><input type="radio" name="q2" value="b"> <span lang="zh-CN">测试的容差太大</span><span lang="en">The test tolerance is too loose</span></label>
+    <label><input type="radio" name="q2" value="c"> <span lang="zh-CN">越界读到的值碰巧没有改变结果；只比较结果只能有时抓到越界，要靠 AddressSanitizer 或 compute-sanitizer</span><span lang="en">The values read out of bounds happened not to change the result; comparing results catches out-of-bounds reads only sometimes, so AddressSanitizer or compute-sanitizer is needed</span></label>
+    <div class="why" hidden><span lang="zh-CN">AddressSanitizer 在第一次越界时就停下，并指出 reduce.cuh:57。</span><span lang="en">AddressSanitizer stops at the first out-of-bounds read and points at reduce.cuh:57.</span></div>
+  </div>
+  <div class="q" data-answer="a">
+    <p lang="zh-CN">3. 64 MiB 的求和在 T4（320 GB/s）上最快要多久？</p><p lang="en">3. How fast can a 64 MiB sum possibly run on a T4 (320 GB/s)?</p>
+    <label><input type="radio" name="q3" value="a"> <span lang="zh-CN">约 210 µs，这是只读一遍数据的下限，实际会更长</span><span lang="en">About 210 µs, the bound for reading the data once; the real time is longer</span></label>
+    <label><input type="radio" name="q3" value="b"> <span lang="zh-CN">约 21 µs</span><span lang="en">About 21 µs</span></label>
+    <label><input type="radio" name="q3" value="c"> <span lang="zh-CN">取决于用了几个 shuffle</span><span lang="en">It depends on how many shuffles are used</span></label>
+    <div class="why" hidden><span lang="zh-CN">67,108,864 字节 ÷ 320 × 10<sup>9</sup> 字节/秒 ≈ 209.7 µs。求和是访存受限的，任何写法都快不过它。</span><span lang="en">67,108,864 bytes ÷ 320 × 10<sup>9</sup> bytes/s ≈ 209.7 µs. A sum is memory-bound; no version beats that.</span></div>
+  </div>
+  <div class="q" data-answer="b">
+    <p lang="zh-CN">4. <code>__shfl_down_sync(0xffffffff, v, d)</code> 放在 <code>if (t &lt; 16)</code> 里面，会怎样？</p><p lang="en">4. What happens with <code>__shfl_down_sync(0xffffffff, v, d)</code> inside <code>if (t &lt; 16)</code>?</p>
+    <label><input type="radio" name="q4" value="a"> <span lang="zh-CN">只有前 16 个线程参与，结果正确</span><span lang="en">Only the first 16 threads take part, and the result is right</span></label>
+    <label><input type="radio" name="q4" value="b"> <span lang="zh-CN">未定义行为：满掩码承诺 32 个线程都会执行这一句，而有 16 个没有到达</span><span lang="en">Undefined behaviour: the full mask promises that all 32 threads execute the line, and 16 never reach it</span></label>
+    <label><input type="radio" name="q4" value="c"> <span lang="zh-CN">编译报错</span><span lang="en">A compile error</span></label>
+    <div class="why" hidden><span lang="zh-CN">掩码是你对硬件的承诺。v3 把 shuffle 放在 if (t &lt; 32) 里，整个 warp 0 都进去，所以是对的。</span><span lang="en">The mask is a promise to the hardware. v3 puts its shuffles inside if (t &lt; 32), where all of warp 0 enters, which is why it is right.</span></div>
+  </div>
+  <div class="q" data-answer="c">
+    <p lang="zh-CN">5. v4 有 194 行机器指令，v2 只有 34 行。哪个结论对？</p><p lang="en">5. v4 has 194 lines of machine code, v2 only 34. Which conclusion is right?</p>
+    <label><input type="radio" name="q5" value="a"> <span lang="zh-CN">v4 一定比 v2 慢</span><span lang="en">v4 must be slower than v2</span></label>
+    <label><input type="radio" name="q5" value="b"> <span lang="zh-CN">v4 一定比 v2 快</span><span lang="en">v4 must be faster than v2</span></label>
+    <label><input type="radio" name="q5" value="c"> <span lang="zh-CN">静态指令数说明编译器做了什么（比如展开循环），不说明时间；速度只能在 GPU 上测</span><span lang="en">Static instruction counts show what the compiler did (such as unrolling a loop), not time; speed can only be measured on a GPU</span></label>
+    <div class="why" hidden><span lang="zh-CN">这正是本页 GPU 数字标为未运行的原因：编译证据和 CPU 检查能证明很多事，但不能证明快慢。</span><span lang="en">That is exactly why this page marks GPU figures as not run: compile evidence and CPU checks prove a lot, but not speed.</span></div>
+  </div>
+  <button type="submit"><span lang="zh-CN">检查答案</span><span lang="en">Check answers</span></button>
+  <div class="result"></div>
+</form>
+
+  <h2 id="resources" lang="zh-CN">资料</h2><h2 id="resources-en" lang="en">Resources</h2>
+<p lang="zh-CN">全部可以免费阅读（下列网页于 2026-12-08 核对可以打开）。</p>
+<p lang="en">All free to read (the pages below were checked to load on 2026-12-08).</p>
+  <ul class="res">
+    <li><a href="https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf">Mark Harris · Optimizing Parallel Reduction in CUDA (NVIDIA)</a> <span class="lvl" lang="zh-CN">必读，经典的七步归约优化，v1 到 v3 的出处</span><span class="lvl" lang="en">Required: the classic seven-step reduction optimisation, where v1 to v3 come from</span></li>
+    <li><a href="https://developer.nvidia.com/blog/faster-parallel-reductions-kepler/">NVIDIA blog · Faster Parallel Reductions on Kepler</a> <span class="lvl" lang="zh-CN">必读，shuffle 归约和网格跨步循环（v3、v4）；向量化加载只提了一句，细节在它链接的示例代码里</span><span class="lvl" lang="en">Required: shuffle reductions and grid-stride loops (v3, v4); vector loads are only mentioned, with details in its linked sample code</span></li>
+    <li><a href="https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html">CUDA Programming Guide</a> <span class="lvl" lang="zh-CN">查手册，从目录进入 warp shuffle 函数和掩码、原子函数两节</span><span class="lvl" lang="en">Reference: from its contents, the sections on warp shuffle functions and masks, and on atomic functions</span></li>
+    <li><a href="https://docs.nvidia.com/cuda/cuda-binary-utilities/index.html">CUDA Binary Utilities</a> <span class="lvl" lang="zh-CN">查手册，<code>cuobjdump</code> 和 SASS 指令（B、C 部分）</span><span class="lvl" lang="en">Reference: <code>cuobjdump</code> and SASS instructions (Parts B and C)</span></li>
+    <li><a href="https://docs.nvidia.com/compute-sanitizer/ComputeSanitizer/index.html">Compute Sanitizer User Manual</a> <span class="lvl" lang="zh-CN">查手册，GPU 上的 memcheck 和 racecheck（D 部分）</span><span class="lvl" lang="en">Reference: memcheck and racecheck on a GPU (Part D)</span></li>
+    <li><a href="https://github.com/google/sanitizers/wiki/AddressSanitizer">AddressSanitizer wiki</a> <span class="lvl" lang="zh-CN">查手册，读懂 ASan 报告（D 部分）</span><span class="lvl" lang="en">Reference: reading an ASan report (Part D)</span></li>
+    <li><a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/gpu-cuda/practical-1-reduction-log/lab">lab/ · reduction log</a> <span class="lvl" lang="zh-CN">实战，本页的参考答案：五个内核、CPU 模拟、测试、bench.cu、count_sass.sh</span><span class="lvl" lang="en">Practical: this page’s reference solution: five kernels, the CPU emulation, the test, bench.cu, count_sass.sh</span></li>
+  </ul>
+
+  <nav class="pn">
+    <a href="../phase-7-stack-and-capstone/index.html"><span lang="zh-CN">← Phase 7 · 软件栈、可移植性与作品项目</span><span lang="en">← Phase 7 · The Stack, Portability and the Capstone</span></a>
+    <a href="../index.html"><span lang="zh-CN">回到 GPU 专题总览（实战 2 筹备中）→</span><span lang="en">Back to the GPU Programming overview (Practical 2 is planned) →</span></a>
+  </nav>
+</div>
+<script src="../../../assets/diagram.js"></script>
+<script src="../../../assets/quiz.js"></script>
+<script src="../../../assets/rail.js" defer></script>
+<script src="../../../assets/code.js" defer></script>
+</body>
+</html>

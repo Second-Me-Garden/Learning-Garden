@@ -30,7 +30,7 @@ stage pages"); each track has its own syllabus with stages, labs and a verificat
 | Kernel | Mac + arm64 QEMU guest | Linux sandbox (cross-built arm64, QEMU TCG) | `kernel-labs.yml` |
 | Parallel | Mac (Apple clang, lldb) or Linux (g++, gdb) | Linux x86 sandbox | `parallel-practical.yml`: x86 and arm64 Linux, macos-15 and macos-26 |
 | ROS 2 | Docker `ros:jazzy` on the Mac | Docker in the Linux sandbox | planned: ROS 2 container job on Linux runners |
-| GPU (CUDA) | Colab / rented NVIDIA GPU | compile with `nvcc` in the CUDA container; no GPU, GPU output 未运行 | planned: compile-only job |
+| GPU (CUDA) | Colab / rented NVIDIA GPU; nvcc in the CUDA container on the Mac | kernel logic through the CPU SIMT shim (`simt_cpu.h`), `nvcc` in the CUDA container; no GPU, GPU output 未运行 | `gpu-practical.yml`: CPU shim (plain, ASan) and nvcc for sm_75, x86 and arm64 Linux |
 | LLM inference | rented NVIDIA GPU | Triton kernels under the CPU interpreter, reference checks; GPU output 未运行 | planned |
 
 Founder's choice for the two GPU tracks (decision card, 2026-12-07): 「先写，CPU 能验的先验」. Verify on CPU
@@ -65,9 +65,10 @@ and 2 are built (PR #20); they get the step-by-step walkthroughs this plan adds.
    a slow callback); post-mortems.
 4. Latency and real-time: measure end-to-end latency across executors and middlewares, report with numbers.
 
-### GPU Programming with CUDA (4 stages, planned syllabus `GPU_PRACTICAL_SYLLABUS.md`)
+### GPU Programming with CUDA (4 stages, syllabus `GPU_PRACTICAL_SYLLABUS.md`; Practical 1 built)
 
-1. A kernel optimisation log: one reduction or softmax kernel taken through versions with Nsight evidence.
+1. A kernel optimisation log: a reduction taken through five versions, with CPU-checked correctness and
+   compile evidence (ptxas, SASS); GPU timing on Colab's free T4.
 2. The GPU bug range: planted races and out-of-bounds accesses for `compute-sanitizer`.
 3. An overlapped pipeline: streams, pinned memory and CUDA graphs, measured with Nsight Systems.
 4. A PyTorch custom operator: CUDA extension with tests against the reference and a benchmark.
