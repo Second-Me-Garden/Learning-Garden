@@ -1,0 +1,62 @@
+name: gpu practical
+
+# GPU Practical 1 has no GPU to run on here. This workflow checks what can be checked without one:
+# the kernels' logic on the CPU (test_cpu.cpp through simt_cpu.h, plain and under ASan/UBSan),
+# and that bench.cu compiles with nvcc for the T4 (sm_75), printing the ptxas resource report.
+# Timings and results on a real GPU are not produced here.
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - 'topics/gpu-cuda/practical-*/lab/**'
+      - '.github/workflows/gpu-practical.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-check:
+    name: kernels on the CPU shim (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    defaults:
+      run:
+        working-directory: topics/gpu-cuda/practical-1-reduction-log/lab
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run
+        run: |
+          g++ --version | head -1
+          g++ -std=c++20 -O1 -pthread -Wall -Wextra -Werror test_cpu.cpp -o test_cpu
+          ./test_cpu
+      - name: Under AddressSanitizer and UBSan
+        run: |
+          g++ -std=c++20 -O1 -g -pthread -fsanitize=address,undefined -fno-sanitize-recover=all test_cpu.cpp -o test_asan
+          ./test_asan | tail -1
+
+  nvcc:
+    name: nvcc for sm_75 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    container: nvidia/cuda:13.4.3-devel-ubuntu24.04
+    defaults:
+      run:
+        working-directory: topics/gpu-cuda/practical-1-reduction-log/lab
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and report resources
+        run: |
+          uname -m
+          nvcc --version | tail -2
+          nvcc -O3 -arch=sm_75 -Xptxas -v bench.cu -o bench
+          cuobjdump -sass bench | grep -cE 'SHFL.DOWN'
