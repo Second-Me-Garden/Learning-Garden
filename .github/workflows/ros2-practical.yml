@@ -1,0 +1,76 @@
+name: ros2 practical
+
+# Runs the reference package of ROS 2 Practical 1 the way a learner's own repository runs it: the
+# same setup-ros and colcon steps as lab/lg_speed_guard/.github/workflows/ci.yml, and the
+# same Docker build, on x86 and on arm64 (the architecture of the Mac's Docker containers).
+
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - 'topics/ros2/practical-*/lab/**'
+      - '.github/workflows/ros2-practical.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ros2-practical-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: colcon build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Build and test with colcon
+        shell: bash
+        run: |
+          mkdir -p ~/ws/src && cp -r topics/ros2/practical-1-shippable-package/lab/lg_speed_guard ~/ws/src/
+          cd ~/ws
+          source /opt/ros/jazzy/setup.bash
+          rosdep update
+          rosdep install --from-paths src --ignore-src -y
+          colcon build --event-handlers console_direct+
+          source install/setup.bash        # the launch test looks the package up by name
+          colcon test --event-handlers console_direct+
+          colcon test-result --verbose
+
+  docker:
+    name: Docker image (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    defaults:
+      run:
+        working-directory: topics/ros2/practical-1-shippable-package/lab/lg_speed_guard
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t lg_speed_guard .
+      - name: The node starts in the image
+        run: |
+          docker run -d --name guard lg_speed_guard
+          sleep 5
+          docker logs guard 2>&1 | tee log.txt
+          grep -q "stop 0.30 m, slow 1.00 m" log.txt
+          docker rm -f guard
+      - name: Tests pass in a clean container
+        run: |
+          docker run --rm -v "$PWD:/ws/src/lg_speed_guard:ro" -w /ws ros:jazzy-ros-base bash -c '
+            source /opt/ros/jazzy/setup.bash &&
+            colcon build --event-handlers console_direct- > /dev/null &&
+            colcon test > /dev/null; colcon test-result --verbose'

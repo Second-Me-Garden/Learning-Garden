@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ros-tooling/setup-ros@v0.7
+        with:
+          required-ros-distributions: jazzy
+      - name: Build and test with colcon
+        shell: bash
+        run: |
+          mkdir -p ~/ws/src && cp -r . ~/ws/src/lg_speed_guard
+          cd ~/ws
+          source /opt/ros/jazzy/setup.bash
+          rosdep update
+          rosdep install --from-paths src --ignore-src -y
+          colcon build --event-handlers console_direct+
+          source install/setup.bash        # the launch test looks the package up by name
+          colcon test --event-handlers console_direct+
+          colcon test-result --verbose
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image
+        run: docker build -t lg_speed_guard .
+      - name: The node starts in the image
+        run: |
+          docker run -d --name guard lg_speed_guard
+          sleep 5
+          docker logs guard 2>&1 | tee log.txt
+          grep -q "stop 0.30 m, slow 1.00 m" log.txt
+          docker rm -f guard
