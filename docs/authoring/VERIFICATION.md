@@ -63,3 +63,9 @@ timings are too noisy to quote and only prove that the commands, thread counts a
 `.renders/diagrams/<topic>-<page>-d<diagram>-<lang>-<theme>-s<step>-<width>.png`,
 `.renders/pages/<topic>-<page>-<lang>-<theme>-1440.png` and `-phone390.png`, `.renders/rail-probe.txt`.
 Delete `.renders/` whenever you like; everything in it is regenerated.
+
+Practical stages (from 2026-12-07) are run by the author, not on the lab Mac: the kernel track in the Linux
+sandbox (cross-built arm64, QEMU) and on GitHub (`kernel-labs.yml`), the parallel track in the Linux sandbox
+and on GitHub (`parallel-practical.yml`, which runs `scripts/parallel-labs/bug-range.sh` on x86 and arm64
+Linux and on macos-15 and macos-26). A practical page says next to its first output block which machine
+produced it; quoted macOS runner timings are limited to showing direction, as above.
