@@ -917,11 +917,25 @@ fma32 threads=10  median   49.5 ms =  517.4 GFLOP/s by wall time; sum of per-thr
 
     <h3 lang="zh-CN">Lab B · 在内核专题的 VM 里对同一个程序跑 perf</h3><h3 lang="en">Lab B · perf on the same program in the kernel topic’s VM</h3>
     <ol>
-      <li><span lang="zh-CN">准备客体。内核专题的 busybox VM 里没有 <code>perf</code>；在一个 arm64 Debian 客体里装（内核专题 Phase 6 的做法），用 <code>-accel hvf -cpu host</code> 启动（内核专题实验环境页的 <code>fast</code> 模式），并把 <code>-smp</code> 调到 4。客体能不能看到 PMU 未验证，下面全部未运行：</span><span lang="en">Prepare the guest. The kernel topic’s busybox VM has no <code>perf</code>; install it in an arm64 Debian guest (as the kernel topic’s Phase 6 does), boot it with <code>-accel hvf -cpu host</code> (the <code>fast</code> mode on the kernel topic’s lab page), and raise <code>-smp</code> to 4. Whether the guest sees a PMU is unverified, and none of the following was run:</span><pre data-lang="sh"># 未运行 · not run · 在 arm64 Debian 客体里
-sudo apt install linux-perf g++          # Debian 的包名，见内核专题 Phase 6
+      <li><span lang="zh-CN">准备客体。内核专题的 busybox VM 里没有 <code>perf</code>；在一个 arm64 Debian 客体里装（内核专题 Phase 6 的做法），用 <code>-accel hvf -cpu host</code> 启动（内核专题实验环境页的 <code>fast</code> 模式），并把 <code>-smp</code> 调到 4。实验机的客体能不能看到 PMU 仍未验证，在客体里也没有运行过。下面每一步的输出来自另一台 arm64 Linux 虚拟机：2026-12-07 GitHub 的 arm64 构建机（<code>ubuntu-24.04-arm</code>，Neoverse-N2，4 个虚拟 CPU，内核 7.0.0-1020-azure，g++ 13.3.0，perf 7.0.14），由本仓库的 <code>parallel labs</code> 工作流运行，代码直接从本页抽出：</span><span lang="en">Prepare the guest. The kernel topic’s busybox VM has no <code>perf</code>; install it in an arm64 Debian guest (as the kernel topic’s Phase 6 does), boot it with <code>-accel hvf -cpu host</code> (the <code>fast</code> mode on the kernel topic’s lab page), and raise <code>-smp</code> to 4. Whether the lab Mac’s guest sees a PMU is still unverified, and nothing was run in that guest. The output under each step below comes from a different arm64 Linux VM: a GitHub arm64 runner on 2026-12-07 (<code>ubuntu-24.04-arm</code>, Neoverse-N2, 4 vCPUs, kernel 7.0.0-1020-azure, g++ 13.3.0, perf 7.0.14), run by this repository’s <code>parallel labs</code> workflow with the code taken straight from this page:</span><pre data-lang="sh"># 在 arm64 Debian 客体里 · in the arm64 Debian guest
+sudo apt install linux-perf g++          # Debian 的包名，见内核专题 Phase 6; on Ubuntu: linux-tools-$(uname -r)
 nproc                                    # 记下虚拟 CPU 个数，程序的线程数就是它
-cat /proc/sys/kernel/perf_event_paranoid # 大于 2 时普通用户可能数不了，要 sudo 或调低</pre></li>
-      <li><span lang="zh-CN">Linux 上没有 GCD，所以用一个可移植的版本：同样的 auto 和 NEON 内核，线程换成 <code>std::jthread</code> 加原子计数器，两个内核都标了 <code>noinline</code>，让 <code>perf report</code> 能分开它们。它在实验机上用 Apple clang 编译运行过（下面的输出），在 Linux 上用 g++ 没有试过：</span><span lang="en">Linux has no GCD, so use a portable version: the same auto and NEON kernels, with threads as <code>std::jthread</code> plus an atomic counter, and both kernels marked <code>noinline</code> so <code>perf report</code> can tell them apart. It was compiled and run on the lab Mac with Apple clang (output below), and has not been tried with g++ on Linux:</span><pre data-lang="cpp" data-file="mm_portable.cpp">// mm_portable.cpp: Lab A 的 auto 和 neon 两个内核，GCD 换成 std::jthread 加原子计数器（Linux 上没有 GCD）
+cat /proc/sys/kernel/perf_event_paranoid # 大于 2 时普通用户可能数不了，要 sudo 或调低
+sudo sysctl -w kernel.perf_event_paranoid=1   # 1: your own processes may count hardware events; reset at reboot
+sudo dmesg | grep -i 'hw perfevents'     # this line means the kernel found a PMU</pre><pre data-lang="sh"># 2026-12-07, on the GitHub arm64 runner, not the lab Mac's guest
+$ nproc
+4
+$ cat /proc/sys/kernel/perf_event_paranoid
+4
+$ perf stat -e task-clock ./mm_portable auto      # before lowering it
+Error:
+No supported events found.
+Access to performance monitoring and observability operations is limited.
+…
+perf_event_paranoid setting is 4:
+$ sudo dmesg | grep -i 'hw perfevents'
+[    0.499502] hw perfevents: enabled with armv8_pmuv3_0 PMU driver, 7 (0,8000003f) counters available</pre><span lang="zh-CN">两点。第一，Ubuntu 默认是 4，比上游内核文档列出的最高一级 2 还严，普通用户连软件事件都数不了，错误信息就是上面那句 <code>No supported events found</code>；调到 1 以后不用 sudo 就能跑后面所有命令。第二，这台虚拟机把 PMU 交给了客体（7 个计数器），所以硬件事件有真实数字；实验机的 hvf 客体是不是也这样，要你自己跑这一行看。</span><span lang="en">Two things. First, Ubuntu defaults to 4, stricter than the highest level, 2, that the upstream kernel documentation lists; an ordinary user cannot count even software events, and the error is the <code>No supported events found</code> above. At 1, every later command runs without sudo. Second, this VM hands the PMU to the guest (7 counters), so the hardware events have real numbers; whether the lab Mac’s hvf guest does the same is for you to find out with that one line.</span></li>
+      <li><span lang="zh-CN">Linux 上没有 GCD，所以用一个可移植的版本：同样的 auto 和 NEON 内核，线程换成 <code>std::jthread</code> 加原子计数器，两个内核都标了 <code>noinline</code>，让 <code>perf report</code> 能分开它们。它在实验机上用 Apple clang 编译运行过，在 arm64 Linux 构建机上用 g++ 13 和 clang++ 18 编译运行过（输出都在下面）：</span><span lang="en">Linux has no GCD, so use a portable version: the same auto and NEON kernels, with threads as <code>std::jthread</code> plus an atomic counter, and both kernels marked <code>noinline</code> so <code>perf report</code> can tell them apart. It was compiled and run on the lab Mac with Apple clang, and on the arm64 Linux runner with g++ 13 and clang++ 18 (all the output is below):</span><pre data-lang="cpp" data-file="mm_portable.cpp">// mm_portable.cpp: Lab A 的 auto 和 neon 两个内核，GCD 换成 std::jthread 加原子计数器（Linux 上没有 GCD）
 // 编译：clang++ 或 g++，-std=c++20 -O2，arm64（用到 &lt;arm_neon.h&gt;）
 #include &lt;arm_neon.h&gt;
 #include &lt;algorithm&gt;
@@ -989,21 +1003,101 @@ int main(int argc, char **argv) {
 auto  threads 10  median 23.2 ms  min 22.9  max 25.9  checksum 15
 neon  threads 10  median 16.8 ms  min 15.6  max 19.5  checksum 15
 # 2026-10-31 实验机（macOS）输出；第二次 auto 23.3、neon 16.6 ms
-# 在客体里（未运行）：
-g++ -std=c++20 -O2 -g mm_portable.cpp -o mm_portable &amp;&amp; ./mm_portable auto &amp;&amp; ./mm_portable neon</pre><span lang="zh-CN">客体里两行的 checksum 都必须是 15；<code>threads</code> 等于 <code>nproc</code>。</span><span lang="en">In the guest both lines must show checksum 15, and <code>threads</code> equals <code>nproc</code>.</span></li>
-      <li><span lang="zh-CN">软件事件，总能用：</span><span lang="en">Software events, which always work:</span><pre data-lang="sh"># 未运行 · not run
-perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable auto
-perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable neon</pre><span lang="zh-CN">预期的字段：<code>task-clock</code>（毫秒，旁边是 <code>CPUs utilized</code>，应接近虚拟 CPU 数）、<code>context-switches</code>、<code>cpu-migrations</code>、<code>page-faults</code>（两个版本应当相近，主要是三个 8 MB 矩阵第一次被触碰），最后是 <code>seconds time elapsed</code>、<code>seconds user</code>、<code>seconds sys</code>，每项带 <code>( +- x% )</code>。</span><span lang="en">Expected fields: <code>task-clock</code> (milliseconds, next to <code>CPUs utilized</code>, which should be close to the vCPU count), <code>context-switches</code>, <code>cpu-migrations</code>, <code>page-faults</code> (similar for both versions, mostly the first touch of the three 8 MB matrices), and at the end <code>seconds time elapsed</code>, <code>seconds user</code> and <code>seconds sys</code>, each with <code>( +- x% )</code>.</span></li>
-      <li><span lang="zh-CN">硬件事件，要 PMU：</span><span lang="en">Hardware events, which need a PMU:</span><pre data-lang="sh"># 未运行 · not run
-perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable auto
-perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable neon</pre><span lang="zh-CN">预期的字段：<code>cycles</code>、<code>instructions</code>（旁边是 <code>insn per cycle</code>）、<code>branch-misses</code>、<code>L1-dcache-loads</code>、<code>L1-dcache-load-misses</code>（旁边是占 L1 访问的百分比）、<code>cache-misses</code>。如果这些都是 <code>&lt;not supported&gt;</code>，说明客体没有 PMU，记下这个结果，这一步到此为止。如果有数字，按概念 8 的预测去核对（这是推断，等你的数字来验证）：NEON 版本的 <code>L1-dcache-loads</code> 应当少很多，因为每条 <code>fmla</code> 摊到的 load 少了；<code>instructions</code> 也应当更少。</span><span lang="en">Expected fields: <code>cycles</code>, <code>instructions</code> (next to <code>insn per cycle</code>), <code>branch-misses</code>, <code>L1-dcache-loads</code>, <code>L1-dcache-load-misses</code> (next to its percentage of L1 accesses) and <code>cache-misses</code>. If they all read <code>&lt;not supported&gt;</code>, the guest has no PMU; record that and stop this step there. If there are numbers, check them against the prediction of concept 8 (an inference waiting for your numbers): the NEON version should show far fewer <code>L1-dcache-loads</code>, because each <code>fmla</code> carries fewer loads, and fewer <code>instructions</code> as well.</span></li>
-      <li><span lang="zh-CN">采样，看热点落在哪个函数、哪条指令：</span><span lang="en">Sample and see which function and which instruction the hot spot lands on:</span><pre data-lang="sh"># 未运行 · not run
-perf record -g -o auto.data ./mm_portable auto
-perf report -i auto.data --stdio --sort symbol | head -30
-perf annotate -i auto.data --stdio -s rows_auto | head -60
+# in the guest: note -O3, see below for why
+$ g++ -std=c++20 -O3 -g mm_portable.cpp -o mm_portable &amp;&amp; ./mm_portable auto &amp;&amp; ./mm_portable neon
+auto  threads 4  median 92.8 ms  min 86.9  max 102.5  checksum 15
+neon  threads 4  median 35.7 ms  min 35.1  max 37.4  checksum 15
+# 2026-12-07 GitHub arm64 runner output (Neoverse-N2, 4 vCPUs)</pre><span lang="zh-CN">客体里两行的 checksum 都必须是 15；<code>threads</code> 等于 <code>nproc</code>。</span><span lang="en">In the guest both lines must show checksum 15, and <code>threads</code> equals <code>nproc</code>.</span>
+        <p lang="zh-CN"><strong>陷阱：用 g++ <code>-O2</code>，NEON 版本反而慢三倍。</strong>本页原来写的是 <code>-O2</code>。在构建机上同一份源码编三次：</p><p lang="en"><strong>Pitfall: with g++ <code>-O2</code>, the NEON version is three times slower.</strong> This page used to say <code>-O2</code>. The same source built three ways on the runner:</p>
+<pre data-lang="sh"># g++ 13.3.0 -O2
+auto  threads 4  median 86.8 ms  min 76.9  max 93.2  checksum 15
+neon  threads 4  median 111.5 ms  min 109.6  max 113.0  checksum 15
+# clang++ 18.1.3 -O2
+auto  threads 4  median 81.4 ms  min 76.8  max 86.3  checksum 15
+neon  threads 4  median 37.5 ms  min 37.0  max 38.2  checksum 15
+# g++ 13.3.0 -O3: above, neon 35.7 ms
+# 2026-12-07 GitHub arm64 runner output</pre>
+<p lang="zh-CN">原因在反汇编里（<code>objdump -d -C mm_portable</code>，找 <code>tile_neon</code>）。g++ <code>-O2</code> 没有展开 <code>r</code>、<code>q</code> 两层小循环，16 个累加器 <code>c[4][4]</code> 留在栈上：函数一开头 <code>sub sp, sp, #0x160</code>，最内层每次只做一条 <code>fmla</code>，前后各一次读写栈：</p><p lang="en">The reason is in the disassembly (<code>objdump -d -C mm_portable</code>, look for <code>tile_neon</code>). g++ <code>-O2</code> does not unroll the two small loops over <code>r</code> and <code>q</code>, so the 16 accumulators <code>c[4][4]</code> stay on the stack: the function opens with <code>sub sp, sp, #0x160</code>, and the innermost loop does one <code>fmla</code> per pass, with a stack load before it and a stack store after it:</p>
+<pre data-lang="asm"># g++ -O2, the innermost loop of tile_neon
+ldr   q0, [x0]              # load one accumulator from the stack
+ldr   q1, [x1], #16         # load one b[q] (also on the stack)
+fmla  v0.2d, v1.2d, v2.2d
+str   q0, [x0], #16         # store it back to the stack
+cmp   x1, x2
+b.ne  …                     # a hard-to-predict branch back every 4 fmla</pre>
+<p lang="zh-CN">clang <code>-O2</code> 和 g++ <code>-O3</code> 都把两层小循环完全展开，16 个累加器放进 <code>v0</code> 到 <code>v31</code> 里，最内层是 4 次读 B、4 次读 A、16 条 <code>fmla</code>，循环里没有一次写内存。计数器（下一步的命令）把差别量了出来：</p><p lang="en">clang <code>-O2</code> and g++ <code>-O3</code> both unroll the two small loops completely and keep the 16 accumulators in <code>v0</code> to <code>v31</code>; the innermost loop is 4 loads of B, 4 loads of A and 16 <code>fmla</code>s, with no store at all. The counters (the commands of the next step) measure the difference:</p>
+<div class="table-wrap"><table class="cmp">
+<tr><th><span lang="zh-CN">neon 版本，5 次运行的平均</span><span lang="en">neon version, mean of 5 runs</span></th><th>g++ -O2</th><th>g++ -O3</th><th>clang++ -O2</th></tr>
+<tr><td>instructions</td><td>105.9 G</td><td>21.0 G</td><td>21.0 G</td></tr>
+<tr><td>L1-dcache-loads</td><td>46.7 G</td><td>6.2 G</td><td>6.2 G</td></tr>
+<tr><td>branch-misses</td><td>768.7 M</td><td>1.0 M</td><td>1.0 M</td></tr>
+<tr><td>cycles</td><td>33.8 G</td><td>11.2 G</td><td>11.5 G</td></tr>
+</table></div>
+<p lang="zh-CN">教训：intrinsics 只决定用哪条指令，不保证数据待在寄存器里。手写 SIMD 之后一定要看一眼反汇编，或者数一下 <code>instructions</code> 和 <code>L1-dcache-loads</code>。</p><p lang="en">The lesson: intrinsics choose the instructions, but they do not promise that the data stays in registers. After hand-writing SIMD, always glance at the disassembly, or count <code>instructions</code> and <code>L1-dcache-loads</code>.</p></li>
+      <li><span lang="zh-CN">软件事件，总能用：</span><span lang="en">Software events, which always work:</span><pre data-lang="sh">perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable auto
+perf stat -r 5 -e task-clock,context-switches,cpu-migrations,page-faults ./mm_portable neon</pre><pre data-lang="sh"># 2026-12-07 GitHub arm64 runner output (the line each run prints itself is left out)
+ Performance counter stats for './mm_portable auto' (5 runs):
+           8266.12 msec task-clock                       ( +-  0.91% )
+               924      context-switches                 ( +-  4.01% )
+                20      cpu-migrations                   ( +-  9.03% )
+              6360      page-faults                      ( +-  0.00% )
+       2.108097536 +- 0.016728678 seconds time elapsed  ( +-  0.79% )
+
+ Performance counter stats for './mm_portable neon' (5 runs):
+           3424.45 msec task-clock                       ( +-  1.25% )
+               452      context-switches                 ( +-  5.54% )
+                10      cpu-migrations                   ( +- 10.49% )
+             10662      page-faults                      ( +-  1.82% )
+       0.887812360 +- 0.011729779 seconds time elapsed  ( +-  1.32% )</pre><span lang="zh-CN">预期的字段：<code>task-clock</code>（毫秒，旁边是 <code>CPUs utilized</code>，应接近虚拟 CPU 数）、<code>context-switches</code>、<code>cpu-migrations</code>、<code>page-faults</code>（两个版本应当相近，主要是三个 8 MB 矩阵第一次被触碰），最后是 <code>seconds time elapsed</code>、<code>seconds user</code>、<code>seconds sys</code>，每项带 <code>( +- x% )</code>。构建机上的 perf 7.0 没有打印 <code>CPUs utilized</code>、<code>seconds user</code> 和 <code>seconds sys</code>，可以自己算：8266 ÷ 2108 ≈ 3.9，接近 4 个虚拟 CPU。<code>page-faults</code> 两个版本并不相近（6360 对 10662），这个差别本页没有查原因。</span><span lang="en">Expected fields: <code>task-clock</code> (milliseconds, next to <code>CPUs utilized</code>, which should be close to the vCPU count), <code>context-switches</code>, <code>cpu-migrations</code>, <code>page-faults</code> (similar for both versions, mostly the first touch of the three 8 MB matrices), and at the end <code>seconds time elapsed</code>, <code>seconds user</code> and <code>seconds sys</code>, each with <code>( +- x% )</code>. perf 7.0 on the runner printed no <code>CPUs utilized</code>, <code>seconds user</code> or <code>seconds sys</code>; work it out yourself: 8266 ÷ 2108 ≈ 3.9, close to the 4 vCPUs. <code>page-faults</code> is not similar for the two versions (6360 against 10662); this page did not look into why.</span></li>
+      <li><span lang="zh-CN">硬件事件，要 PMU：</span><span lang="en">Hardware events, which need a PMU:</span><pre data-lang="sh">perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable auto
+perf stat -r 5 -e cycles,instructions,branch-misses,L1-dcache-loads,L1-dcache-load-misses,cache-misses ./mm_portable neon</pre><pre data-lang="sh"># 2026-12-07 GitHub arm64 runner output (the g++ -O3 build)
+ Performance counter stats for './mm_portable auto' (5 runs):
+       27099676264      cycles                           ( +-  1.79% )
+       55808337043      instructions                     ( +-  0.00% )
+          12409684      branch-misses                    ( +-  0.05% )
+       24774160120      L1-dcache-loads                  ( +-  0.00% )
+         753280368      L1-dcache-load-misses            ( +-  1.11% )
+         753280368      cache-misses                     ( +-  1.11% )
+       2.054770239 +- 0.037780184 seconds time elapsed  ( +-  1.84% )
+
+ Performance counter stats for './mm_portable neon' (5 runs):
+       11225197597      cycles                           ( +-  0.71% )
+       21012509648      instructions                     ( +-  0.00% )
+            952782      branch-misses                    ( +-  0.32% )
+        6217566087      L1-dcache-loads                  ( +-  0.00% )
+        1590641788      L1-dcache-load-misses            ( +-  0.07% )
+        1590641788      cache-misses                     ( +-  0.07% )
+       0.867650782 +- 0.006449719 seconds time elapsed  ( +-  0.74% )</pre><span lang="zh-CN">预期的字段：<code>cycles</code>、<code>instructions</code>（旁边是 <code>insn per cycle</code>）、<code>branch-misses</code>、<code>L1-dcache-loads</code>、<code>L1-dcache-load-misses</code>（旁边是占 L1 访问的百分比）、<code>cache-misses</code>。如果这些都是 <code>&lt;not supported&gt;</code>，说明客体没有 PMU，记下这个结果，这一步到此为止。如果有数字，按概念 8 的预测去核对（这是推断，等你的数字来验证）：NEON 版本的 <code>L1-dcache-loads</code> 应当少很多，因为每条 <code>fmla</code> 摊到的 load 少了；<code>instructions</code> 也应当更少。构建机的数字证实了这两条：<code>L1-dcache-loads</code> 少到约四分之一（6.2 G 对 24.8 G），<code>instructions</code> 少到约五分之二（21.0 G 对 55.8 G）。没预料到的是 <code>L1-dcache-load-misses</code> 反而多了一倍（1.59 G 对 0.75 G），但 <code>cycles</code> 仍然只有 auto 的 41%。这台机器的 perf 把 <code>cache-misses</code> 映射成了和 <code>L1-dcache-load-misses</code> 同一个计数器，两行数字一模一样，所以它不是「最后一级缓存的缺失」。</span><span lang="en">Expected fields: <code>cycles</code>, <code>instructions</code> (next to <code>insn per cycle</code>), <code>branch-misses</code>, <code>L1-dcache-loads</code>, <code>L1-dcache-load-misses</code> (next to its percentage of L1 accesses) and <code>cache-misses</code>. If they all read <code>&lt;not supported&gt;</code>, the guest has no PMU; record that and stop this step there. If there are numbers, check them against the prediction of concept 8 (an inference waiting for your numbers): the NEON version should show far fewer <code>L1-dcache-loads</code>, because each <code>fmla</code> carries fewer loads, and fewer <code>instructions</code> as well. The runner’s numbers confirm both: <code>L1-dcache-loads</code> fall to about a quarter (6.2 G against 24.8 G) and <code>instructions</code> to about two fifths (21.0 G against 55.8 G). What was not predicted is that <code>L1-dcache-load-misses</code> doubles (1.59 G against 0.75 G), yet <code>cycles</code> are still only 41% of auto’s. perf on this machine maps <code>cache-misses</code> to the same counter as <code>L1-dcache-load-misses</code>, so the two lines are identical, and here it does not mean last-level cache misses.</span></li>
+      <li><span lang="zh-CN">采样，看热点落在哪个函数、哪条指令：</span><span lang="en">Sample and see which function and which instruction the hot spot lands on:</span><pre data-lang="sh">perf record -g -o auto.data ./mm_portable auto
+perf report -i auto.data --stdio --no-children --sort symbol | head -30
+perf annotate -i auto.data --stdio -s 'rows_auto(int, int)' | head -60   # C++: give the full signature
 perf record -g -o neon.data ./mm_portable neon
-perf report -i neon.data --stdio --sort symbol | head -30</pre><span lang="zh-CN">预期：<code>rows_auto</code> 或 <code>tile_neon</code> 占绝大部分样本，<code>perf annotate</code> 里百分比最高的指令落在 <code>fmla</code> 和它前后的 <code>ldp</code>、<code>stp</code> 上（g++ 生成的指令可能和 clang 不同）。没有 PMU 时 <code>perf record</code> 会退回到基于时钟的软件事件，仍然能给出函数级的热点。</span><span lang="en">Expected: <code>rows_auto</code> or <code>tile_neon</code> holds the great majority of samples, and in <code>perf annotate</code> the highest percentages fall on the <code>fmla</code> instructions and the <code>ldp</code>s and <code>stp</code>s around them (g++ may generate different instructions from clang). Without a PMU, <code>perf record</code> falls back to a clock-based software event and still gives function-level hot spots.</span></li>
-      <li><span lang="zh-CN">和 Mac 对照：把客体里两个版本的时间比（auto ÷ neon）和 Mac 上的比（23.2 ÷ 16.8 ≈ 1.4，<code>mm.c</code> 是约 1.5）放在一起。hvf 下比值应当相近；TCG 下 NEON 指令是模拟的，比值没有意义。计数器回答「为什么」，Mac 的墙钟回答「多快」。</span><span lang="en">Compare with the Mac: put the guest’s ratio of the two versions (auto ÷ neon) beside the Mac’s (23.2 ÷ 16.8 ≈ 1.4; about 1.5 for <code>mm.c</code>). Under hvf the ratios should be similar; under TCG the NEON instructions are emulated and the ratio means nothing. The counters answer why; the Mac’s wall clock answers how fast.</span></li>
+perf report -i neon.data --stdio --no-children --sort symbol | head -30
+perf annotate -i neon.data --stdio -s 'tile_neon(int, int)' | head -90</pre><pre data-lang="sh"># 2026-12-07 GitHub arm64 runner output, excerpt
+# Samples: 31K of event 'armv8_pmuv3_0/cycles/P'
+    99.56%  [.] rows_auto(int, int)
+$ perf annotate -i auto.data --stdio -s rows_auto
+Error:
+The auto.data data has no samples!
+$ perf annotate -i auto.data --stdio -s 'rows_auto(int, int)'     # only the lines above 0%
+    3.31 :   1ea0:        ldr     q2, [x2, x0]
+   21.88 :   1ea4:        ldr     q0, [x1, x0]
+    8.49 :   1ea8:        ldr     q1, [x3, x0]
+   52.97 :   1eac:        fmla    v0.2d, v2.2d, v4.2d
+    3.08 :   1eb0:        fmla    v0.2d, v3.2d, v1.2d
+    3.14 :   1eb4:        str     q0, [x1, x0]
+
+# Samples: 14K of event 'armv8_pmuv3_0/cycles/P'
+    99.01%  [.] tile_neon(int, int)
+$ perf annotate -i neon.data --stdio -s 'tile_neon(int, int)'
+    3.10 :   1cd0:        ldp     q4, q3, [x1]
+    3.77 :   1cd4:        add     x2, x2, #0x8
+   70.50 :   1cd8:        ldp     q2, q1, [x1, #0x20]
+    2.15 :   1cdc:        add     x1, x1, #0x2, lsl #12
+    3.07 :   1ce0:        ldr     d7, [x0, x7]
+    1.93 :   1cf0:        fmla    v27.2d, v4.2d, v7.d[0]
+    … (the 16 fmla take 0.1% to 1.9% each)</pre><span lang="zh-CN">预期：<code>rows_auto</code> 或 <code>tile_neon</code> 占绝大部分样本，<code>perf annotate</code> 里百分比最高的指令落在 <code>fmla</code> 和它前后的 <code>ldp</code>、<code>stp</code> 上（g++ 生成的指令可能和 clang 不同）。没有 PMU 时 <code>perf record</code> 会退回到基于时钟的软件事件，仍然能给出函数级的热点。构建机上的三个发现：一，<code>-s rows_auto</code> 报「no samples」，因为 C++ 的符号名带参数表，要写 <code>'rows_auto(int, int)'</code>；二，默认的 <code>--children</code> 视图第一行是一个没有符号的线程入口地址，加 <code>--no-children</code> 才能一眼看到 <code>rows_auto</code> 占 99.56%；三，<code>tile_neon</code> 的样本有 70% 落在读 B 面板的 <code>ldp</code> 上（<code>x1</code> 每次加 0x2000，即 B 的下一行），而不是落在 <code>fmla</code> 上。采样会把时间记到卡住的指令或它后面一两条上（skid），所以读法是：这个内核卡在沿着 B 的列方向取数，这也和上一步 L1 缺失翻倍对得上。下一步优化通常是把 B 的面板先拷成连续的一块（packing），这是推断，本页没有实现。</span><span lang="en">Expected: <code>rows_auto</code> or <code>tile_neon</code> holds the great majority of samples, and in <code>perf annotate</code> the highest percentages fall on the <code>fmla</code> instructions and the <code>ldp</code>s and <code>stp</code>s around them (g++ may generate different instructions from clang). Without a PMU, <code>perf record</code> falls back to a clock-based software event and still gives function-level hot spots. Three findings from the runner: first, <code>-s rows_auto</code> reports “no samples” because a C++ symbol name carries its parameter list, so write <code>'rows_auto(int, int)'</code>; second, the default <code>--children</code> view opens with a thread entry address that has no symbol, and <code>--no-children</code> shows at a glance that <code>rows_auto</code> holds 99.56%; third, 70% of <code>tile_neon</code>’s samples land on the <code>ldp</code> that loads the B panel (<code>x1</code> grows by 0x2000 each time, the next row of B), not on the <code>fmla</code>s. Sampling charges time to the stalled instruction or one or two after it (skid), so the reading is: this kernel is stuck fetching down the columns of B, which matches the doubled L1 misses of the previous step. The usual next optimisation is to copy B’s panel into one contiguous block first (packing); that is an inference, not implemented on this page.</span></li>
+      <li><span lang="zh-CN">和 Mac 对照：把客体里两个版本的时间比（auto ÷ neon）和 Mac 上的比（23.2 ÷ 16.8 ≈ 1.4，<code>mm.c</code> 是约 1.5）放在一起。hvf 下比值应当相近；TCG 下 NEON 指令是模拟的，比值没有意义。计数器回答「为什么」，Mac 的墙钟回答「多快」。参考：构建机上 g++ <code>-O3</code> 的比是 92.8 ÷ 35.7 ≈ 2.6，比 Mac 的 1.4 大，因为 g++ 的 auto 版本每次只做两个 double 的 <code>fmla</code>，还要每次读写 C（上一步的热行），auto 本身更慢。</span><span lang="en">Compare with the Mac: put the guest’s ratio of the two versions (auto ÷ neon) beside the Mac’s (23.2 ÷ 16.8 ≈ 1.4; about 1.5 for <code>mm.c</code>). Under hvf the ratios should be similar; under TCG the NEON instructions are emulated and the ratio means nothing. The counters answer why; the Mac’s wall clock answers how fast. For reference: on the runner, with g++ <code>-O3</code>, the ratio is 92.8 ÷ 35.7 ≈ 2.6, larger than the Mac’s 1.4, because g++’s auto version does two doubles per <code>fmla</code> and reads and writes C every time (the hot lines of the previous step), so auto itself is slower.</span></li>
     </ol>
     <div class="note" lang="zh-CN">交付物：客体的启动方式（hvf 还是 TCG）、<code>nproc</code> 和 <code>perf_event_paranoid</code>；两个版本的 <code>perf stat</code> 软件事件和硬件事件输出原文（包括 <code>&lt;not supported&gt;</code>）；<code>perf report</code> 的前几行和 <code>rows_auto</code> 的 <code>perf annotate</code> 节选；第 6 步的对照。写进当天日志，并回答：在这个客体里，哪些数字能拿来解释 Mac 上的 1.5 倍，哪些不能？</div><div class="note" lang="en">Deliverables: how the guest was booted (hvf or TCG), <code>nproc</code> and <code>perf_event_paranoid</code>; the raw <code>perf stat</code> output for software and hardware events for both versions (including any <code>&lt;not supported&gt;</code>); the first lines of <code>perf report</code> and an excerpt of <code>perf annotate</code> for <code>rows_auto</code>; the comparison from step 6. Write them into that day’s log and answer: in this guest, which numbers can explain the Mac’s 1.5 times, and which cannot?</div>
   </div>
