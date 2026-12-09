@@ -1,0 +1,741 @@
+<!doctype html>
+<html lang="zh-CN" data-lang="zh-CN" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="google" content="notranslate">
+<link rel="icon" href="../../../assets/brand/favicon.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Practical 1 · A Fused Kernel You Can Defend · LLM Inference Kernels</title>
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="../../../assets/theme.js"></script>
+<script src="../../../assets/lang.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="../../../index.html"><span class="mark" aria-hidden="true"><img src="../../../assets/brand/symbol.svg" alt=""></span><span class="wordmark">Learning Garden</span></a>
+    <a class="crumb" href="../index.html">LLM Inference Kernels (SGLang)</a>
+    <span class="crumb current" aria-current="page">Practical 1 · A Fused Kernel You Can Defend</span>
+    <span class="spacer"></span>
+    <button class="lang" type="button" title="Switch to English" aria-label="Switch to English">EN</button>
+    <button class="theme" type="button" title="切换明暗" aria-label="切换明暗">◐</button>
+  </header>
+
+  <p class="meta" lang="zh-CN">实战 1 / 4 · 约 2 周</p><p class="meta" lang="en">Practical 1 / 4 · about 2 weeks</p>
+  <h1>A Fused Kernel You Can Defend <span class="en" lang="zh-CN">一个经得起追问的融合内核：用 Triton 写残差加法 + RMSNorm，测试、数字节、讲清楚每个决定</span><span class="en" lang="en">residual add + RMSNorm in Triton: tested, its bytes counted, every decision explained</span></h1>
+<p class="lede" lang="zh-CN">推理引擎岗位的面试里，「你写过什么内核」后面一定跟着追问：为什么用 FP32 累加？块大小怎么定？测试的容差是怎么来的？它比 PyTorch 快多少，快的上限在哪里？Phase 5 讲了残差加法 + RMSNorm 为什么值得融合；这一阶段你自己用 Triton 把它写出来，接口和 SGLang 的 <code>fused_add_rmsnorm</code> 一样，再用测试和一张字节账回答上面每一个问题。正确性全部可以在 CPU 上验证（Triton 的解释器模式），速度要在 GPU 上测；租不租 GPU 由你决定，不租也能完成。</p>
+<p class="lede" lang="en">In an interview for an inference-engine role, “what kernels have you written” is always followed by questions: why accumulate in FP32? How did you choose the block size? Where do the test tolerances come from? How much faster than PyTorch is it, and where is the ceiling? Phase 5 explained why residual add + RMSNorm is worth fusing; in this stage you write it yourself in Triton, with the same interface as SGLang’s <code>fused_add_rmsnorm</code>, and answer each of those questions with tests and a byte count. All of the correctness can be checked on a CPU (Triton’s interpreter mode); speed has to be measured on a GPU, and whether to rent one is your decision: the stage can be completed without.</p>
+
+  <h2 id="brief" lang="zh-CN">任务</h2><h2 id="brief-en" lang="en">The brief</h2>
+<div class="goals">
+<span lang="zh-CN">写一个 Triton 内核和它的 Python 包装函数 <code>fused_add_rmsnorm(x, residual, weight, eps)</code>，原地更新两个张量：</span><span lang="en">Write a Triton kernel and its Python wrapper <code>fused_add_rmsnorm(x, residual, weight, eps)</code> that update two tensors in place:</span>
+<pre data-lang="text">s        =  x + residual                         # in FP32
+residual &lt;- s                                    # rounded to the input dtype
+x        &lt;- s / sqrt(mean(s ** 2) + eps) * weight  # from the FP32 s, then rounded</pre>
+<ul>
+<li lang="zh-CN">先写一个照搬 SGLang <code>RMSNorm.forward_native</code> 的 PyTorch 参考实现，再写内核；用 pytest 在 FP32、FP16、BF16 三种类型、行长是否为 2 的幂、全零行、大数值等情况下把两者对上。</li>
+<li lang="en">First write a PyTorch reference that follows SGLang’s <code>RMSNorm.forward_native</code>, then the kernel; with pytest, match the two across FP32, FP16 and BF16, row lengths that are and are not powers of two, an all-zero row, large values and so on.</li>
+<li lang="zh-CN">故意改坏两处（除以块大小而不是行长；用输入类型而不是 FP32 累加平方和），证明测试能抓到，并说明哪种类型抓到、哪种没抓到、为什么。</li>
+<li lang="en">Break two things on purpose (divide by the block size instead of the row length; accumulate the sum of squares in the input type instead of FP32), show that the tests catch them, and say which dtype catches each, which does not, and why.</li>
+<li lang="zh-CN">算一张字节账：每个 token 不融合、两个内核、一个融合内核各要搬多少字节，按 L4 的 300 GB/s 给出 4096 个 token 时的时间下限。</li>
+<li lang="en">Do the byte accounting: how many bytes per token unfused, with two kernels and with one fused kernel, and the lower bound on time for 4096 tokens at the L4’s 300 GB/s.</li>
+<li lang="zh-CN">写一页设计说明，回答面试会问的问题。</li>
+<li lang="en">Write a one-page design note that answers the questions an interview will ask.</li>
+</ul>
+</div>
+
+  <h2 id="deliver" lang="zh-CN">交付物与验收标准</h2><h2 id="deliver-en" lang="en">Deliverables and acceptance</h2>
+<p lang="zh-CN"><strong>交付物</strong>：一个 git 仓库：<code>fused_add_rmsnorm.py</code>、<code>reference.py</code>、<code>test_fused_add_rmsnorm.py</code>、<code>bench.py</code>、<code>requirements.txt</code>，以及 README（怎么运行）和 <code>DESIGN.md</code>（设计说明）。</p>
+<p lang="en"><strong>Deliverables</strong>: one git repository holding <code>fused_add_rmsnorm.py</code>, <code>reference.py</code>, <code>test_fused_add_rmsnorm.py</code>, <code>bench.py</code> and <code>requirements.txt</code>, plus a README (how to run it) and <code>DESIGN.md</code> (the design note).</p>
+<p lang="zh-CN"><strong>验收标准</strong>：下面六条都成立，这一阶段就算完成。每一条都能由别人对着你的仓库检查。</p>
+<p lang="en"><strong>Acceptance criteria</strong>: the stage is done when all six hold. Each can be checked by someone else against your repository.</p>
+<ol>
+<li lang="zh-CN"><code>TRITON_INTERPRET=1 python -m pytest -v</code> 全部通过，覆盖三种类型、至少一个不是 2 的幂的行长、全零行、FP16 下的大数值、行与行互不影响。</li>
+<li lang="en"><code>TRITON_INTERPRET=1 python -m pytest -v</code> passes in full, covering three dtypes, at least one row length that is not a power of two, an all-zero row, large values in FP16, and rows not affecting each other.</li>
+<li lang="zh-CN">FP32 和 FP16 下，新的 <code>residual</code> 与参考实现逐位相同（<code>torch.equal</code>）；BF16 在解释器下的例外写进了测试注释和设计说明。</li>
+<li lang="en">In FP32 and FP16 the new <code>residual</code> is bit-for-bit equal to the reference (<code>torch.equal</code>); the BF16 exception under the interpreter is explained in a test comment and in the design note.</li>
+<li lang="zh-CN">两处故意的错误各让至少一个测试失败，失败输出贴在设计说明里，并说明为什么 BF16 没有抓到第一处。</li>
+<li lang="en">Each of the two deliberate mistakes makes at least one test fail; the failing output is in the design note, along with why BF16 does not catch the first one.</li>
+<li lang="zh-CN">设计说明里有字节账（三种做法每个 token 的字节数）和 4096 个 token 在 L4 上的时间下限，并写明这是估算。</li>
+<li lang="en">The design note holds the byte accounting (bytes per token for the three ways) and the lower bound on time for 4096 tokens on an L4, stated as an estimate.</li>
+<li lang="zh-CN">速度：二选一。GPU 路线：在一块 Ampere 或更新的 NVIDIA GPU 上运行 <code>bench.py</code>，把表格和 GPU 型号放进设计说明，并和第 4 条的下限对比。本地路线：不租 GPU，在设计说明里写清楚速度<strong>未测</strong>，只给出第 4 条的预测。两条都算完成。</li>
+<li lang="en">Speed, one of two. GPU route: run <code>bench.py</code> on an Ampere or newer NVIDIA GPU, put the table and the GPU model into the design note, and compare with criterion 4’s bound. Local route: rent nothing, and state in the design note that speed was <strong>not measured</strong>, giving only criterion 4’s prediction. Both count as done.</li>
+<li lang="zh-CN">设计说明回答这五个问题：为什么一个程序处理一行；为什么块大小取 2 的幂、怎么处理多出来的列；为什么平方和用 FP32；容差怎么定的；CPU 解释器能证明什么、不能证明什么。</li>
+<li lang="en">The design note answers five questions: why one program handles one row; why the block size is a power of two and how the extra columns are handled; why the sum of squares is in FP32; how the tolerances were chosen; what the CPU interpreter can prove and what it cannot.</li>
+</ol>
+<div class="note" lang="zh-CN">参考答案在本仓库的 <a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/llm-inference-kernels/practical-1-fused-add-rmsnorm/lab"><code>lab/</code></a> 里，<code>llm practical</code> 工作流在 GitHub 的 x86 和 arm64 Linux 机器上用解释器跑它的测试。租 GPU 是花钱的决定，不是实验步骤（见<a href="../lab-setup/index.html">实验环境</a>），所以本页的速度数字一律标为未运行。</div>
+<div class="note" lang="en">A reference solution is in this repository’s <a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/llm-inference-kernels/practical-1-fused-add-rmsnorm/lab"><code>lab/</code></a>; the <code>llm practical</code> workflow runs its tests under the interpreter on GitHub’s x86 and arm64 Linux machines. Renting a GPU is a decision to spend money, not a lab step (see the <a href="../lab-setup/index.html">lab environment</a>), so every speed figure on this page is marked not run.</div>
+
+  <h2 id="prereq" lang="zh-CN">前置</h2><h2 id="prereq-en" lang="en">Prerequisites</h2>
+<ul>
+<li lang="zh-CN">学完 Phase 0（屋顶线模型和 L4 的数字）和 Phase 5（融合，尤其是残差加法 + RMSNorm 的字节账）。</li>
+<li lang="en">Phase 0 (the roofline and the L4’s figures) and Phase 5 (fusions, above all the byte accounting of residual add + RMSNorm).</li>
+<li lang="zh-CN">GPU 专题的 <a href="../../gpu-cuda/phase-1-memory-hierarchy/index.html">Phase 1 · 内存层次</a>：为什么逐元素算子受带宽限制。</li>
+<li lang="en">From the GPU topic, <a href="../../gpu-cuda/phase-1-memory-hierarchy/index.html">Phase 1 · Memory Hierarchy</a>: why elementwise operators are bandwidth-bound.</li>
+<li lang="zh-CN">一个能跑 Linux 容器的环境。Triton 3.9.0 只发布 Linux 的 x86_64 和 aarch64 安装包（PyPI 文件列表，2026-12-07 查），所以 Mac 上要在 Docker 的 Linux 容器里做；能读写 Python 和 pytest。</li>
+<li lang="en">Somewhere to run a Linux container. Triton 3.9.0 ships packages for Linux x86_64 and aarch64 only (PyPI file list, checked 2026-12-07), so on the Mac you work in a Linux container under Docker; and you read and write Python and pytest.</li>
+</ul>
+
+  <h2 id="background" lang="zh-CN">背景知识</h2><h2 id="background-en" lang="en">Background</h2>
+<p lang="zh-CN">五个概念，每个只讲到够你完成任务为止。</p>
+<p lang="en">Five concepts, each taken only as far as the task needs.</p>
+<h3 lang="zh-CN">1. 合同：内核到底要做什么</h3><h3 lang="en">1. The contract: what exactly the kernel must do</h3>
+<p lang="zh-CN">SGLang 在 <code>forward_native</code> 里写的是：两个输入先转 FP32 相加，得到 FP32 的和 <code>s</code>；<code>s</code> <strong>转回输入类型存成新的残差</strong>；RMS 却是<strong>用 FP32 的 <code>s</code></strong> 算的，乘权重之后再转回输入类型。也就是说，舍入只影响存下来的残差，不影响归一化。你的内核要照这个做，否则在 FP16/BF16 下会和参考差一点。顺带一提：Phase 5 里「两个内核」的做法（先加、再对存下来的残差做 RMSNorm）归一化的是舍入后的值，所以它和 <code>forward_native</code> 并不逐位相同，融合反而让结果更接近 FP32。原地更新也是合同的一部分：调用方期待调用之后 <code>residual</code> 里是新残差、<code>x</code> 里是归一化的输出。</p>
+<p lang="en">What SGLang writes in <code>forward_native</code> is: cast both inputs to FP32 and add, giving an FP32 sum <code>s</code>; <strong>cast <code>s</code> back to the input type and store it as the new residual</strong>; but compute the RMS <strong>from the FP32 <code>s</code></strong>, multiply by the weight, and only then cast back to the input type. So rounding touches only the stored residual, not the normalisation. Your kernel must do the same, or in FP16/BF16 it will differ slightly from the reference. Incidentally, Phase 5’s “two kernels” way (add, then RMSNorm the stored residual) normalises the rounded value, so it is not bit-for-bit equal to <code>forward_native</code>; fusing actually brings the result closer to FP32. Updating in place is part of the contract too: callers expect <code>residual</code> to hold the new residual and <code>x</code> the normalised output after the call.</p>
+<h3 lang="zh-CN">2. Triton 的程序模型：一个程序处理一行</h3><h3 lang="en">2. Triton’s program model: one program per row</h3>
+<p lang="zh-CN">Triton 内核由很多个「程序」并行执行，<code>tl.program_id(0)</code> 告诉每个程序它是第几个。RMSNorm 要对整行求平方和，所以最自然的划分是一个程序处理一行：网格大小等于行数（token 数），每个程序一次把整行装进寄存器。<code>tl.arange(0, BLOCK)</code> 要求 <code>BLOCK</code> 是编译期常量并且是 2 的幂，所以取 <code>triton.next_power_of_2(n)</code>：行长 1000 时 <code>BLOCK</code> 是 1024，多出来的 24 列用 <code>mask = cols &lt; n</code> 关掉，读的时候给 0，写的时候跳过。这一页的行长最多几千，一行装得下；行长到几万时要改成循环分块，那是进阶话题。</p>
+<p lang="en">A Triton kernel runs as many “programs” in parallel, and <code>tl.program_id(0)</code> tells each which one it is. RMSNorm needs the sum of squares over a whole row, so the natural split is one program per row: the grid is the number of rows (tokens), and each program brings its whole row into registers at once. <code>tl.arange(0, BLOCK)</code> needs <code>BLOCK</code> to be a compile-time constant and a power of two, so it is <code>triton.next_power_of_2(n)</code>: with a row of 1000, <code>BLOCK</code> is 1024, and the extra 24 lanes are switched off with <code>mask = cols &lt; n</code>, reading 0 and skipping the stores. Rows on this page are at most a few thousand long and fit; at tens of thousands you would loop over chunks, which is a further topic.</p>
+<h3 lang="zh-CN">3. 数值：FP32 累加、溢出、容差</h3><h3 lang="en">3. Numerics: FP32 accumulation, overflow, tolerances</h3>
+<p lang="zh-CN">FP16 的最大值是 65504。一行 1024 个数、每个 300 左右时，平方和是 300² × 1024 ≈ 9200 万，在 FP16 里早就变成了 <code>inf</code>，<code>rsqrt(inf)</code> 是 0，整行输出全成了 0，而且没有任何报错。所以平方和必须在 FP32 里累加，这也是 SGLang 先转 FP32 的原因。</p>
+<p lang="en">FP16’s largest value is 65504. For a row of 1024 values around 300, the sum of squares is 300² × 1024 ≈ 92 million, long past <code>inf</code> in FP16; <code>rsqrt(inf)</code> is 0, the whole output row becomes 0, and nothing reports an error. So the sum of squares must be accumulated in FP32, which is why SGLang casts to FP32 first.</p>
+<p lang="zh-CN">容差：新残差是「一次加法 + 一次舍入」，内核和参考做的是同一件事，所以应该<strong>逐位相同</strong>，用 <code>torch.equal</code> 检查，不给容差。输出要经过求和、开方、乘法，求和顺序不同（内核是树形归约，PyTorch 另有自己的顺序）会让最后几位不同，所以给几个末位单位的容差：FP32 用 1e-5，FP16 用 2e-3（FP16 的相对精度约 2<sup>-11</sup> ≈ 4.9e-4），BF16 用 1.6e-2（BF16 约 2<sup>-8</sup> ≈ 3.9e-3）。容差太松会放过真错误，C 部分会亲眼看到。</p>
+<p lang="en">Tolerances: the new residual is “one add and one rounding”, the kernel and the reference do the same thing, so it should be <strong>bit-for-bit equal</strong>, checked with <code>torch.equal</code> and no tolerance. The output goes through a sum, a square root and multiplies, and a different summation order (the kernel reduces as a tree, PyTorch in its own order) changes the last bits, so it gets a few units in the last place: 1e-5 for FP32, 2e-3 for FP16 (FP16’s relative precision is about 2<sup>-11</sup> ≈ 4.9e-4), 1.6e-2 for BF16 (about 2<sup>-8</sup> ≈ 3.9e-3). A tolerance that is too loose lets real mistakes through, as Part C shows.</p>
+<h3 lang="zh-CN">4. CPU 解释器能证明什么，不能证明什么</h3><h3 lang="en">4. What the CPU interpreter can and cannot prove</h3>
+<p lang="zh-CN">设 <code>TRITON_INTERPRET=1</code> 之后，Triton 不编译 GPU 代码，而是在 CPU 上用 NumPy 一个程序一个程序地执行内核。它能证明：下标和掩码对不对、算法对不对、数值类型的选择对不对。它不能证明：速度（解释器比 GPU 慢几个数量级，和 GPU 上的时间毫无关系）、程序之间的并发问题（它是按顺序执行的）、以及和 GPU 一模一样的舍入。最后一点是这一阶段实测到的：Triton 3.9.0 的解释器把 FP32 转成 BF16 时向零舍入，而 GPU 和 PyTorch 是就近舍入（热身第 3 步亲眼看）。</p>
+<p lang="en">With <code>TRITON_INTERPRET=1</code>, Triton compiles no GPU code and instead runs the kernel on the CPU with NumPy, one program after another. It can prove: that the indices and masks are right, that the algorithm is right, that the numeric types are chosen right. It cannot prove: speed (the interpreter is orders of magnitude slower than a GPU and its timings mean nothing for one), concurrency problems between programs (it runs them in order), or rounding identical to the GPU’s. The last point was measured in this stage: Triton 3.9.0’s interpreter rounds FP32 to BF16 towards zero, whereas the GPU and PyTorch round to nearest (see it in warm-up step 3).</p>
+<h3 lang="zh-CN">5. 字节账和速度上限</h3><h3 lang="en">5. Byte accounting and the speed ceiling</h3>
+<p lang="zh-CN">这个内核几乎不做算术，每个元素几次乘加，时间全在搬数据。Phase 5 按 hidden = 1024、BF16（一行 2 KiB）算过一个 token：不融合约 64 KiB，两个内核 10 KiB，一个融合内核 8 KiB（读 x、读残差、写残差、写输出，各 2 KiB；权重 2 KiB 被所有行共用，大批量时可以忽略）。所以融合内核的时间下限是「字节数 ÷ 显存带宽」：4096 个 token 时是 4 × 4096 × 2 KiB + 2 KiB ≈ 33.6 MB，按 L4 的 300 GB/s 至少 112 µs。<code>bench.py</code> 打印的「of peak」就是实测带宽占这个 300 GB/s 的比例；逐元素内核在大批量时通常能到峰值的大部分，小批量时启动开销占主导，比例会很低。这些是估算，不是测量。</p>
+<p lang="en">This kernel does almost no arithmetic, a few multiply-adds per element, and its time is all data movement. Phase 5 counted one token at hidden = 1024 in BF16 (2 KiB per row): about 64 KiB unfused, 10 KiB with two kernels, 8 KiB with one fused kernel (read x, read residual, write residual, write output, 2 KiB each; the 2 KiB weight is shared by all rows and negligible at large batch). So the fused kernel’s lower bound on time is bytes ÷ memory bandwidth: at 4096 tokens that is 4 × 4096 × 2 KiB + 2 KiB ≈ 33.6 MB, at least 112 µs at the L4’s 300 GB/s. The “of peak” that <code>bench.py</code> prints is the measured bandwidth as a share of those 300 GB/s; elementwise kernels usually reach most of the peak at large batch, while at small batch launch overhead dominates and the share is low. These are estimates, not measurements.</p>
+
+  <h2 id="diagram" lang="zh-CN">动画图解</h2><h2 id="diagram-en" lang="en">Animated diagram</h2>
+<h3 lang="zh-CN">一个程序处理一行：数据在哪里、搬了几次</h3><h3 lang="en">One program, one row: where the data is and how often it moves</h3>
+<div class="diagram">
+    <svg data-diagram viewBox="0 0 900 330" data-interval="2600"
+         data-captions='["一个 Triton 程序处理一行。上面是显存，下面是这个程序的寄存器。点「播放」逐步点亮，数一数显存被读写了几次。",
+           "第 1 步，读：从显存读 x 和残差两行，各 2 KiB（BF16、hidden 1024）。超出行长的列由掩码关掉，读成 0。",
+           "第 2 步，加并写回残差：在寄存器里转 FP32 相加，舍入回 BF16，写回残差（2 KiB）。下一层要用它，所以这次写不能省。",
+           "第 3 步，归一化：用 FP32 的和（不是舍入后的残差）求平方和、除以行长 n、开方取倒数，再乘权重。这一步全在寄存器里，不碰显存。",
+           "第 4 步，写输出：转回 BF16 写进 x（2 KiB）。合计读 4 KiB、写 4 KiB，一共 8 KiB；两个内核的做法要把残差从显存再读一遍，是 10 KiB。"]'
+         data-captions-en='["One Triton program handles one row. Device memory is on top, the registers of this program below. Press Play to light the steps and count how often device memory is touched.",
+           "Step 1, read: load the x row and the residual row from device memory, 2 KiB each (BF16, hidden 1024). Lanes past the row length are switched off by the mask and read as 0.",
+           "Step 2, add and write the residual back: in registers, convert to FP32 and add, round back to BF16, and store the residual (2 KiB). The next layer needs it, so this write cannot be saved.",
+           "Step 3, normalise: from the FP32 sum (not the rounded residual), take the sum of squares, divide by the row length n, take the reciprocal square root, multiply by the weight. All in registers, no device memory.",
+           "Step 4, write the output: convert to BF16 and store into x (2 KiB). 4 KiB read and 4 KiB written, 8 KiB in all; the two-kernel way reads the residual back from device memory, 10 KiB."]'>
+      <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--ink-3)"/></marker></defs>
+      <text x="20" y="26" class="small" lang="zh-CN">显存（上）与一个程序的寄存器（下）</text><text x="20" y="26" class="small" lang="en">device memory (top), one program’s registers (bottom)</text>
+      <rect class="box" x="20" y="40" width="860" height="70"/>
+      <text x="32" y="62" class="small" lang="zh-CN">显存 · HBM / GDDR</text><text x="32" y="62" class="small" lang="en">device memory</text>
+      <g data-step="1"><text x="40" y="92" class="mono">x  2 KiB</text><text x="200" y="92" class="mono">residual  2 KiB</text>
+        <path class="arrow" d="M80 110 L120 180"/><path class="arrow" d="M250 110 L170 180"/>
+        <rect class="box" x="20" y="180" width="270" height="60"/><text x="32" y="205" class="mono">load x, r (mask)</text><text x="32" y="226" class="small" lang="zh-CN">读 4 KiB</text><text x="32" y="226" class="small" lang="en">4 KiB read</text></g>
+      <g data-step="2"><rect class="box" x="310" y="180" width="180" height="60"/><text x="322" y="205" class="mono">s = x + r</text><text x="322" y="226" class="small" lang="zh-CN">FP32，舍入后写回</text><text x="322" y="226" class="small" lang="en">FP32, rounded, stored</text>
+        <path class="arrow" d="M400 180 L420 110"/><text x="430" y="92" class="mono">residual′  2 KiB</text></g>
+      <g data-step="3"><rect class="box" x="510" y="180" width="200" height="60"/><text x="522" y="205" class="mono">sum(s*s)/n</text><text x="522" y="226" class="small">rsqrt · × weight</text>
+        <rect class="box" x="510" y="260" width="200" height="50"/><text x="522" y="290" class="small" lang="zh-CN">只在寄存器里</text><text x="522" y="290" class="small" lang="en">registers only</text></g>
+      <g data-step="4"><rect class="box" x="730" y="180" width="150" height="60"/><text x="742" y="205" class="mono">store y</text><text x="742" y="226" class="small" lang="zh-CN">写 2 KiB</text><text x="742" y="226" class="small" lang="en">2 KiB written</text>
+        <path class="arrow" d="M805 180 L790 110"/><text x="690" y="92" class="mono">x ← y  2 KiB</text></g>
+    </svg>
+  </div>
+
+  <h2 id="warmup" lang="zh-CN">热身</h2><h2 id="warmup-en" lang="en">Warm-up</h2>
+<p lang="zh-CN">热身做三件事：在 Linux 容器里装好 Triton 和 PyTorch，用解释器跑通一个最小的内核，再亲眼看一次解释器和 PyTorch 舍入的差别。</p>
+<p lang="en">The warm-up does three things: install Triton and PyTorch in a Linux container, run a minimal kernel under the interpreter, and see for yourself once how the interpreter’s rounding differs from PyTorch’s.</p>
+<div class="note" lang="zh-CN">本页的输出来自 2026-12-07 的实际运行：一台 Linux x86_64 云端机器，Python 3.13，torch 2.15.0（PyPI 的默认包），triton 3.9.0，<code>TRITON_INTERPRET=1</code>，没有 GPU。同样的测试当天也在 GitHub 的 x86 和 arm64 Linux 机器上的 <code>python:3.12</code> 容器里跑过（<code>llm practical</code> 工作流），arm64 就是 Mac 上 Docker 跑的架构。所有 GPU 上的速度数字都<strong>未运行</strong>。</div>
+<div class="note" lang="en">The output on this page comes from actual runs on 2026-12-07: a Linux x86_64 cloud machine, Python 3.13, torch 2.15.0 (PyPI’s default package), triton 3.9.0, <code>TRITON_INTERPRET=1</code>, no GPU. The same tests ran that day in a <code>python:3.12</code> container on GitHub’s x86 and arm64 Linux machines (the <code>llm practical</code> workflow); arm64 is the architecture Docker runs on the Mac. Every speed figure on a GPU is <strong>not run</strong>.</div>
+<div class="lab">
+<h3 lang="zh-CN">热身 · 解释器跑通一个内核</h3><h3 lang="en">Warm-up · A kernel under the interpreter</h3>
+<ol>
+<li><span lang="zh-CN">在 Mac 上建项目目录，进一个 Linux 容器（arm64）。目录挂进容器，Mac 上的编辑器和 git 用同一份文件：</span><span lang="en">On the Mac, make a project folder and enter a Linux container (arm64). The folder is mounted, so the editor and git on the Mac work on the same files:</span>
+<pre data-lang="sh">mkdir -p ~/fused-rmsnorm &amp;&amp; cd ~/fused-rmsnorm &amp;&amp; git init -q
+printf 'torch==2.15.0\ntriton==3.9.0\nnumpy==2.5.5\npytest\n' &gt; requirements.txt
+docker run --rm -it -v "$PWD:/w" -w /w python:3.12 bash
+# inside the container:
+pip install -q -r requirements.txt
+python -c "import torch, triton, platform; print(platform.machine(), 'torch', torch.__version__, 'triton', triton.__version__)"</pre>
+<pre data-lang="text">x86_64 torch 2.15.0+cu132 triton 3.9.0</pre>
+<span lang="zh-CN">这是作者在 x86 机器上的输出；你在 Mac 的容器里会看到 <code>aarch64</code>。PyPI 上 x86 的 torch 是带 CUDA 的版本（<code>+cu132</code>），没有 GPU 时照样能在 CPU 上用。容器每次 <code>--rm</code> 都会删掉，装包要重来；想省时间可以 <code>docker commit</code> 一个镜像，或者去掉 <code>--rm</code>。别漏掉 <code>numpy</code>：torch 不会顺带装它，而 Triton 解释器离不开它。参考工作流在 GitHub 上第一次运行就是这样失败的（收集测试时报 <code>ModuleNotFoundError: No module named &#x27;numpy&#x27;</code>），因为作者自己的机器上碰巧已经有 numpy。</span><span lang="en">That is the author’s output on x86; in the container on the Mac you will see <code>aarch64</code>. PyPI’s x86 torch is the CUDA build (<code>+cu132</code>), and it works on the CPU when there is no GPU. With <code>--rm</code> the container is deleted every time and the install has to be redone; to save time, <code>docker commit</code> an image or drop <code>--rm</code>. Do not leave out <code>numpy</code>: torch does not install it, and the Triton interpreter cannot run without it. The reference workflow’s first run on GitHub failed exactly that way (<code>ModuleNotFoundError: No module named &#x27;numpy&#x27;</code> at test collection), because the author’s own machine happened to have numpy already.</span></li>
+<li><span lang="zh-CN">最小的内核：两个向量相加。注意第一行：环境变量必须在 <code>import triton</code> 之前设好。</span><span lang="en">The smallest kernel: adding two vectors. Note the first lines: the environment variable has to be set before <code>import triton</code>.</span>
+<pre data-lang="py" data-file="warmup.py">import os
+os.environ.setdefault("TRITON_INTERPRET", "1")
+
+import torch
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def add_kernel(x_ptr, y_ptr, out_ptr, n, BLOCK: tl.constexpr):
+    offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    mask = offs &lt; n
+    x = tl.load(x_ptr + offs, mask=mask)
+    y = tl.load(y_ptr + offs, mask=mask)
+    tl.store(out_ptr + offs, x + y, mask=mask)
+
+
+n = 1000
+x, y = torch.randn(n), torch.randn(n)
+out = torch.empty(n)
+grid = (triton.cdiv(n, 256),)
+add_kernel[grid](x, y, out, n, BLOCK=256)
+print("programs:", grid[0], "max error:", (out - (x + y)).abs().max().item())</pre>
+<pre data-lang="sh">python warmup.py</pre>
+<pre data-lang="text">programs: 4 max error: 0.0</pre>
+<span lang="zh-CN">1000 个元素、每个程序 256 个，所以是 4 个程序；最后一个程序只有 1000 − 768 = 232 个有效元素，靠 <code>mask</code> 不越界。把 <code>mask=mask</code> 都删掉再跑一次，看看解释器怎么反应：这正是背景 4 说的「它能证明下标和掩码对不对」。</span><span lang="en">1000 elements at 256 per program gives 4 programs; the last one has only 1000 − 768 = 232 valid elements and stays in bounds thanks to <code>mask</code>. Delete every <code>mask=mask</code> and run it again to see how the interpreter reacts: that is what concept 4 means by “it can prove the indices and masks are right”.</span></li>
+<li><span lang="zh-CN">亲眼看解释器的 BF16 舍入：</span><span lang="en">See the interpreter’s BF16 rounding for yourself:</span>
+<pre data-lang="py" data-file="rounding.py">import os
+os.environ.setdefault("TRITON_INTERPRET", "1")
+
+import torch
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def to_bf16(x_ptr, out_ptr):
+    offs = tl.arange(0, 4)
+    tl.store(out_ptr + offs, tl.load(x_ptr + offs).to(tl.bfloat16))
+
+
+x = torch.tensor([-2.2188, 1.0078, 2.7183, 7.7700])
+out = torch.empty(4, dtype=torch.bfloat16)
+to_bf16[(1,)](x, out)
+print("triton :", out.tolist())
+print("pytorch:", x.to(torch.bfloat16).tolist())</pre>
+<pre data-lang="sh">python rounding.py</pre>
+<pre data-lang="text">triton : [-2.21875, 1.0, 2.703125, 7.75]
+pytorch: [-2.21875, 1.0078125, 2.71875, 7.78125]</pre>
+<span lang="zh-CN">四个数里三个不同，而且解释器的结果绝对值总是更小：它把多余的位直接截掉（向零舍入），PyTorch 取最近的 BF16。作者另外试过 <code>.to(tl.bfloat16, fp_downcast_rounding="rtne")</code>，解释器的结果不变。记住这一点，A 部分写测试时会用到。</span><span lang="en">Three of the four differ, and the interpreter’s result is always smaller in magnitude: it drops the extra bits (rounding towards zero), while PyTorch takes the nearest BF16. The author also tried <code>.to(tl.bfloat16, fp_downcast_rounding="rtne")</code>, and the interpreter’s result did not change. Keep this in mind; Part A’s tests need it.</span></li>
+</ol>
+</div>
+
+  <h2 id="assignment" lang="zh-CN">正式任务</h2><h2 id="assignment-en" lang="en">The assignment</h2>
+<p lang="zh-CN">任务分五部分，按顺序做，每部分结束时提交一次。每部分先说要做到什么、怎么算做完；卡住时一层一层展开提示。每部分最后有一节「分步详解」，把完整过程一步一步写出来：每一步为什么做、敲什么命令或写什么代码、真实的输出、怎么确认做对了、常见的错误。建议先自己试，卡住或做完之后再打开详解对照。</p>
+<p lang="en">The task has five parts. Do them in order and commit at the end of each. Every part first says what to achieve and how you know it is done; open the hints one level at a time when you are stuck. Every part ends with a “Step-by-step walkthrough” that writes out the whole process: why each step, what to type or write, the real output, how you know it worked, and the common mistakes. Try on your own first, and open the walkthrough when you are stuck or done.</p>
+<p lang="zh-CN">以下命令都在热身时开的容器里、项目目录 <code>/w</code> 下执行。</p>
+<p lang="en">Every command below runs in the container from the warm-up, in the project folder <code>/w</code>.</p>
+<h3 lang="zh-CN">A · 先写参考实现和测试</h3><h3 lang="en">A · The reference and the tests first</h3>
+<p lang="zh-CN"><strong>要做到</strong>：<code>reference.py</code> 里有一个不改输入、返回 <code>(y, new_residual)</code> 的 PyTorch 函数，步骤和 SGLang 的 <code>forward_native</code> 一一对应；<code>test_fused_add_rmsnorm.py</code> 写好验收标准 1 和 2 要求的全部测试。这时内核还不存在，所以测试应该在收集阶段就报错。</p>
+<p lang="en"><strong>Goal</strong>: <code>reference.py</code> holds a PyTorch function that does not modify its inputs and returns <code>(y, new_residual)</code>, step for step like SGLang’s <code>forward_native</code>; <code>test_fused_add_rmsnorm.py</code> holds every test that acceptance criteria 1 and 2 ask for. The kernel does not exist yet, so the tests should fail at collection.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：参考实现照什么写</span><span lang="en">Hint 1: what to copy the reference from</span></summary>
+<p lang="zh-CN">打开 SGLang v0.5.22 的 <code>python/sglang/srt/layers/layernorm.py</code>，找到 <code>RMSNorm.forward_native</code>，把带残差的那条路径逐行抄成一个独立函数。注意它在哪一步转回 <code>orig_dtype</code>。</p>
+<p lang="en">Open SGLang v0.5.22’s <code>python/sglang/srt/layers/layernorm.py</code>, find <code>RMSNorm.forward_native</code>, and copy the path with a residual, line by line, into a standalone function. Watch where it casts back to <code>orig_dtype</code>.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：测什么</span><span lang="en">Hint 2: what to test</span></summary>
+<p lang="zh-CN">测试用同一个随机种子生成输入，参考实现和内核各算一次。把类型和形状做成 <code>pytest.mark.parametrize</code> 的两个维度，3 × 5 = 15 个组合；再加三个单独的测试：全零行、FP16 的大数值、改一行不影响别的行。</p>
+<p lang="en">Generate the inputs from one fixed seed and compute them once with the reference and once with the kernel. Make dtype and shape two <code>pytest.mark.parametrize</code> dimensions, 3 × 5 = 15 combinations; then add three separate tests: an all-zero row, large values in FP16, and changing one row leaving the others alone.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：容差和 BF16 的例外</span><span lang="en">Hint 3: tolerances and the BF16 exception</span></summary>
+<p lang="zh-CN">新残差用 <code>torch.equal</code>，输出用 <code>torch.testing.assert_close</code> 加每种类型自己的容差（背景 3）。BF16 在解释器下的残差没法逐位相同（热身第 3 步），这里改用 2<sup>-7</sup> 的相对容差，并在注释里写明原因，否则半年后的你会以为这是偷懒。</p>
+<p lang="en">Use <code>torch.equal</code> for the new residual, and <code>torch.testing.assert_close</code> with each dtype’s own tolerance for the output (concept 3). Under the interpreter the BF16 residual cannot be bit-exact (warm-up step 3), so use a relative tolerance of 2<sup>-7</sup> there and say why in a comment; otherwise you, six months from now, will take it for laziness.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：A 部分</span><span lang="en">Step-by-step walkthrough: Part A</span></summary>
+<h4 lang="zh-CN">第 1 步 · 写参考实现</h4><h4 lang="en">Step 1 · Write the reference</h4>
+<p lang="zh-CN"><strong>为什么</strong>：内核的每一个数值决定都要有一个「标准答案」可比。直接用 SGLang 的写法当标准，就保证了你的内核和真实推理引擎的不融合路径结果一致，而不是和你自己想象的公式一致。</p>
+<p lang="en"><strong>Why</strong>: Every numeric decision in the kernel needs a “right answer” to compare against. Using SGLang’s own code as that answer guarantees the kernel agrees with a real inference engine’s unfused path, not with a formula you imagined.</p>
+<pre data-lang="py" data-file="reference.py">"""The unfused PyTorch version, written the way SGLang's RMSNorm.forward_native does it."""
+import torch
+
+
+def add_rmsnorm_reference(x, residual, weight, eps=1e-6):
+    """Return (y, new_residual); the inputs are not modified."""
+    orig_dtype = x.dtype
+    s = x.to(torch.float32) + residual.to(torch.float32)
+    new_residual = s.to(orig_dtype)          # returned, but the norm below uses the FP32 s
+    variance = s.pow(2).mean(dim=-1, keepdim=True)
+    y = s * torch.rsqrt(variance + eps)
+    y = (y * weight.to(torch.float32)).to(orig_dtype)
+    return y, new_residual</pre>
+<p lang="zh-CN">先用一个能心算的例子确认它：x = [1, 2]，残差 = [1, 0]，权重全 1，eps 取 0。新残差是 [2, 2]，均方是 4，RMS 是 2，输出是 [1, 1]。</p>
+<p lang="en">Check it first on an example you can do in your head: x = [1, 2], residual = [1, 0], weights all 1, eps 0. The new residual is [2, 2], the mean square is 4, the RMS is 2, and the output is [1, 1].</p>
+<pre data-lang="sh">python -c "
+import torch
+from reference import add_rmsnorm_reference
+x=torch.tensor([[1.,2.]]); r=torch.tensor([[1.,0.]]); w=torch.tensor([1.,1.])
+y,nr=add_rmsnorm_reference(x,r,w,eps=0.0); print('y', y.tolist(), 'residual', nr.tolist()); print('x untouched', x.tolist())"</pre>
+<pre data-lang="text">y [[1.0, 1.0]] residual [[2.0, 2.0]]
+x untouched [[1.0, 2.0]]</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：三个数都和心算一致，而且 <code>x</code> 没有被改：参考实现不能原地修改，否则测试里先算参考、再算内核时，内核拿到的输入已经变了。</p>
+<p lang="en"><strong>How you know</strong>: All three match the mental arithmetic, and <code>x</code> is unchanged: the reference must not work in place, or when the test runs the reference and then the kernel, the kernel would get inputs that have already changed.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：先把 <code>new_residual</code> 转回 FP32 再求平方和，也就是对舍入后的值做归一化。FP32 下看不出区别；FP16/BF16 下参考就和 SGLang 差了一点，后面所有比较都建立在一个错的标准上。本页作者第一版就犯了这个错，是逐行对照 <code>forward_native</code> 才发现的。</p>
+<p lang="en"><strong>Common mistake</strong>: Converting <code>new_residual</code> back to FP32 and taking the sum of squares from it, which normalises the rounded value. In FP32 you see no difference; in FP16/BF16 the reference then drifts slightly from SGLang, and every later comparison rests on a wrong answer. This page’s author made exactly this mistake in a first draft and only found it by checking <code>forward_native</code> line by line.</p>
+<h4 lang="zh-CN">第 2 步 · 写测试</h4><h4 lang="en">Step 2 · Write the tests</h4>
+<p lang="zh-CN"><strong>为什么</strong>：先写测试再写内核，测试就不会不知不觉地迁就内核。测试文件第一行设好 <code>TRITON_INTERPRET</code>（用 <code>setdefault</code>，有 GPU 时可以在外面设成 0），并据此决定张量放在 CPU 还是 CUDA 上。</p>
+<p lang="en"><strong>Why</strong>: Writing the tests before the kernel keeps them from quietly bending to it. The test file sets <code>TRITON_INTERPRET</code> at the very top (with <code>setdefault</code>, so on a GPU you can set it to 0 from outside), and picks CPU or CUDA tensors from it.</p>
+<pre data-lang="py" data-file="test_fused_add_rmsnorm.py">import os
+
+os.environ.setdefault("TRITON_INTERPRET", "1")   # CPU unless told otherwise
+
+import pytest
+import torch
+
+from fused_add_rmsnorm import fused_add_rmsnorm
+from reference import add_rmsnorm_reference
+
+INTERPRETED = os.environ.get("TRITON_INTERPRET") == "1"
+DEVICE = "cpu" if INTERPRETED else "cuda"
+# Output tolerance per dtype: a few units in the last place of that dtype.
+TOL = {torch.float32: 1e-5, torch.float16: 2e-3, torch.bfloat16: 1.6e-2}
+
+
+def run_both(rows, n, dtype, seed=0, scale=1.0):
+    g = torch.Generator().manual_seed(seed)
+    x = (torch.randn(rows, n, generator=g) * scale).to(dtype).to(DEVICE)
+    r = (torch.randn(rows, n, generator=g) * scale).to(dtype).to(DEVICE)
+    w = torch.randn(n, generator=g).to(dtype).to(DEVICE)
+    y_ref, r_ref = add_rmsnorm_reference(x, r, w)
+    x_k, r_k = x.clone(), r.clone()
+    fused_add_rmsnorm(x_k, r_k, w)
+    return x_k, r_k, y_ref, r_ref
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16], ids=["fp32", "fp16", "bf16"])
+@pytest.mark.parametrize("rows,n", [(1, 1024), (7, 1024), (3, 1000), (2, 4096), (5, 17)])
+def test_matches_reference(rows, n, dtype):
+    y, r, y_ref, r_ref = run_both(rows, n, dtype)
+    if dtype == torch.bfloat16 and INTERPRETED:
+        # Triton 3.9.0's CPU interpreter rounds FP32 -&gt; BF16 towards zero, PyTorch to
+        # nearest even, so the stored residual may differ by one BF16 step (2**-7 relative).
+        torch.testing.assert_close(r, r_ref, rtol=2**-7, atol=0)
+    else:
+        # The residual is an add and one rounding in both versions: it must be bit-exact.
+        assert torch.equal(r, r_ref)
+    torch.testing.assert_close(y, y_ref, rtol=TOL[dtype], atol=TOL[dtype])
+
+
+def test_zero_row_gives_zero_not_nan():
+    x = torch.zeros(1, 64, device=DEVICE)
+    r = torch.zeros(1, 64, device=DEVICE)
+    w = torch.ones(64, device=DEVICE)
+    fused_add_rmsnorm(x, r, w)
+    assert torch.equal(x, torch.zeros_like(x))
+
+
+def test_large_values_do_not_overflow_in_fp16():
+    # 300^2 * 1024 would overflow FP16 (max 65504) if the sum of squares were kept in FP16.
+    y, r, y_ref, r_ref = run_both(2, 1024, torch.float16, scale=300.0)
+    assert torch.isfinite(y).all()
+    torch.testing.assert_close(y, y_ref, rtol=TOL[torch.float16], atol=TOL[torch.float16])
+
+
+def test_rows_are_independent():
+    # Changing one row must not change another: catches a wrong row stride.
+    x = torch.randn(4, 256, device=DEVICE)
+    r = torch.randn(4, 256, device=DEVICE)
+    w = torch.randn(256, device=DEVICE)
+    a_x, a_r = x.clone(), r.clone()
+    fused_add_rmsnorm(a_x, a_r, w)
+    x[2] += 1.0
+    b_x, b_r = x.clone(), r.clone()
+    fused_add_rmsnorm(b_x, b_r, w)
+    for i in (0, 1, 3):
+        assert torch.equal(a_x[i], b_x[i])</pre>
+<p lang="zh-CN">几个形状各有用处：(1, 1024) 是最简单的一行；(7, 1024) 检查行步长；(3, 1000) 和 (5, 17) 的行长不是 2 的幂，检查掩码；(2, 4096) 是更长的行。</p>
+<p lang="en">Each shape has a purpose: (1, 1024) is the simplest single row; (7, 1024) checks the row stride; (3, 1000) and (5, 17) have row lengths that are not powers of two and check the mask; (2, 4096) is a longer row.</p>
+<h4 lang="zh-CN">第 3 步 · 确认测试先失败</h4><h4 lang="en">Step 3 · Confirm the tests fail first</h4>
+<pre data-lang="sh">TRITON_INTERPRET=1 python -m pytest -q</pre>
+<pre data-lang="text">           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+test_fused_add_rmsnorm.py:8: in &lt;module&gt;
+    from fused_add_rmsnorm import fused_add_rmsnorm
+E   ModuleNotFoundError: No module named 'fused_add_rmsnorm'
+=========================== short test summary info ============================
+ERROR test_fused_add_rmsnorm.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.96s</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：失败的原因是「找不到 <code>fused_add_rmsnorm</code> 模块」，而不是参考实现或测试本身的语法错误。这说明测试文件能被 Python 读进来，缺的只是内核。提交一次：<code>git add . &amp;&amp; git commit -m "Reference and tests"</code>。</p>
+<p lang="en"><strong>How you know</strong>: The failure is “no module named <code>fused_add_rmsnorm</code>”, not a syntax error in the reference or the tests. That shows the test file loads and only the kernel is missing. Commit: <code>git add . &amp;&amp; git commit -m "Reference and tests"</code>.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：只测 FP32。FP32 能抓到下标和掩码的错，却完全看不到 C 部分第二处错误那类数值问题；三种类型必须都测。</p>
+<p lang="en"><strong>Common mistake</strong>: Testing only FP32. FP32 catches index and mask mistakes but cannot see numeric problems like Part C’s second mistake at all; all three dtypes must be tested.</p>
+</details>
+<h3 lang="zh-CN">B · 写内核</h3><h3 lang="en">B · The kernel</h3>
+<p lang="zh-CN"><strong>要做到</strong>：<code>fused_add_rmsnorm.py</code> 里有内核和包装函数；A 部分的 18 个测试在解释器下全部通过。</p>
+<p lang="en"><strong>Goal</strong>: <code>fused_add_rmsnorm.py</code> holds the kernel and its wrapper; all 18 tests from Part A pass under the interpreter.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：内核的参数</span><span lang="en">Hint 1: the kernel’s arguments</span></summary>
+<p lang="zh-CN">内核的参数：三个指针（x、残差、权重），两个行步长，行长 <code>n</code>，<code>eps</code>，以及编译期常量 <code>BLOCK</code>。行号来自 <code>tl.program_id(0)</code>，列号是 <code>tl.arange(0, BLOCK)</code>。</p>
+<p lang="en">The kernel’s arguments: three pointers (x, residual, weight), two row strides, the row length <code>n</code>, <code>eps</code>, and the compile-time constant <code>BLOCK</code>. The row comes from <code>tl.program_id(0)</code>, the columns are <code>tl.arange(0, BLOCK)</code>.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：顺序</span><span lang="en">Hint 2: the order</span></summary>
+<p lang="zh-CN">按背景 1 的顺序：读两行并转 FP32，相加，转回输入类型并存进残差，然后<strong>继续用寄存器里 FP32 的和</strong>求平方和，不要用存下去的值。输入类型可以从指针上拿：<code>r_ptr.dtype.element_ty</code>。</p>
+<p lang="en">In concept 1’s order: load both rows and convert to FP32, add, convert to the input type and store into the residual, then <strong>keep using the FP32 sum in registers</strong> for the sum of squares, not the stored value. The input type is on the pointer: <code>r_ptr.dtype.element_ty</code>.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：包装函数</span><span lang="en">Hint 3: the wrapper</span></summary>
+<p lang="zh-CN">包装函数把任意形状的输入 <code>view(-1, n)</code> 成二维，断言最后一维连续，网格是 <code>(行数,)</code>，<code>BLOCK = triton.next_power_of_2(n)</code>。函数不返回任何东西，结果都在原地。</p>
+<p lang="en">The wrapper <code>view(-1, n)</code>s inputs of any shape into two dimensions, asserts the last dimension is contiguous, launches a grid of <code>(rows,)</code>, and sets <code>BLOCK = triton.next_power_of_2(n)</code>. It returns nothing; the results are in place.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：B 部分</span><span lang="en">Step-by-step walkthrough: Part B</span></summary>
+<h4 lang="zh-CN">第 1 步 · 写内核和包装函数</h4><h4 lang="en">Step 1 · Write the kernel and the wrapper</h4>
+<p lang="zh-CN"><strong>为什么</strong>：每一行都对应背景里的一个决定：一个程序一行（背景 2），掩码（背景 2），先存残差再从存下的值算（背景 1），FP32 求和（背景 3），除以 <code>n</code> 而不是 <code>BLOCK</code>（多出来的列读成 0，对平方和没有贡献，但不能算进个数）。</p>
+<p lang="en"><strong>Why</strong>: Every line maps to a decision from the background: one program per row (concept 2), the mask (concept 2), storing the rounded residual but normalising the FP32 sum (concept 1), summing in FP32 (concept 3), dividing by <code>n</code> rather than <code>BLOCK</code> (the extra lanes read as 0 and add nothing to the sum of squares, but must not be counted).</p>
+<pre data-lang="py" data-file="fused_add_rmsnorm.py">"""Residual add + RMSNorm in one Triton kernel.
+
+Same contract as SGLang's fused_add_rmsnorm: both tensors are updated in place.
+    s        =  x + residual                       (in FP32)
+    residual &lt;- s, rounded to the input dtype
+    x        &lt;- s / sqrt(mean(s^2) + eps) * weight, rounded to the input dtype
+The norm uses the FP32 sum, not the rounded residual, whatever the input dtype.
+Set TRITON_INTERPRET=1 to run it on the CPU (correctness only, no timing).
+"""
+import torch
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def _fused_add_rmsnorm_kernel(
+    x_ptr, r_ptr, w_ptr,          # x and residual: [rows, n]; weight: [n]
+    stride_x, stride_r,           # elements between the starts of two rows
+    n, eps,
+    BLOCK: tl.constexpr,          # power of two &gt;= n; one program handles one row
+):
+    row = tl.program_id(0)
+    cols = tl.arange(0, BLOCK)
+    mask = cols &lt; n               # BLOCK may be larger than n: never touch the extra lanes
+
+    x = tl.load(x_ptr + row * stride_x + cols, mask=mask, other=0.0).to(tl.float32)
+    r = tl.load(r_ptr + row * stride_r + cols, mask=mask, other=0.0).to(tl.float32)
+    s = x + r                     # FP32
+    # The new residual is stored in the input dtype, but the norm is computed from
+    # the FP32 sum, as SGLang's RMSNorm.forward_native does.
+    s_stored = s.to(r_ptr.dtype.element_ty)
+    tl.store(r_ptr + row * stride_r + cols, s_stored, mask=mask)
+
+    mean_sq = tl.sum(s * s, axis=0) / n           # divide by n, not by BLOCK
+    inv_rms = 1.0 / tl.sqrt(mean_sq + eps)
+    w = tl.load(w_ptr + cols, mask=mask, other=0.0).to(tl.float32)
+    y = s * inv_rms * w
+    tl.store(x_ptr + row * stride_x + cols, y.to(x_ptr.dtype.element_ty), mask=mask)
+
+
+def fused_add_rmsnorm(x: torch.Tensor, residual: torch.Tensor, weight: torch.Tensor,
+                      eps: float = 1e-6) -&gt; None:
+    """Update residual and x in place. x, residual: [..., n]; weight: [n]."""
+    assert x.shape == residual.shape and x.shape[-1] == weight.shape[0]
+    assert x.dtype == residual.dtype
+    n = x.shape[-1]
+    x2 = x.view(-1, n)
+    r2 = residual.view(-1, n)
+    assert x2.stride(-1) == 1 and r2.stride(-1) == 1, "the last dimension must be contiguous"
+    block = triton.next_power_of_2(n)
+    _fused_add_rmsnorm_kernel[(x2.shape[0],)](
+        x2, r2, weight, x2.stride(0), r2.stride(0), n, eps, BLOCK=block)</pre>
+<p lang="zh-CN"><strong>常见错误</strong>：<code>tl.load</code> 不给 <code>other=0.0</code>。被掩码关掉的列读出来的值是未定义的，平方和里会混进垃圾；在解释器里可能碰巧是 0，到 GPU 上才出错。</p>
+<p lang="en"><strong>Common mistake</strong>: Leaving out <code>other=0.0</code> in <code>tl.load</code>. Masked-off lanes then read undefined values and garbage gets into the sum of squares; in the interpreter it may happen to be 0, and only a GPU shows the bug.</p>
+<h4 lang="zh-CN">第 2 步 · 在解释器下跑测试</h4><h4 lang="en">Step 2 · Run the tests under the interpreter</h4>
+<pre data-lang="sh">TRITON_INTERPRET=1 python -m pytest -v</pre>
+<pre data-lang="text">============================= test session starts ==============================
+platform linux -- Python 3.13.18, pytest-9.2.0, pluggy-1.7.0 -- /tmp/tv/bin/python
+cachedir: .pytest_cache
+rootdir: /tmp/llm/lab
+collecting ... collected 18 items
+
+test_fused_add_rmsnorm.py::test_matches_reference[1-1024-fp32] PASSED    [  5%]
+test_fused_add_rmsnorm.py::test_matches_reference[1-1024-fp16] PASSED    [ 11%]
+test_fused_add_rmsnorm.py::test_matches_reference[1-1024-bf16] PASSED    [ 16%]
+test_fused_add_rmsnorm.py::test_matches_reference[7-1024-fp32] PASSED    [ 22%]
+test_fused_add_rmsnorm.py::test_matches_reference[7-1024-fp16] PASSED    [ 27%]
+test_fused_add_rmsnorm.py::test_matches_reference[7-1024-bf16] PASSED    [ 33%]
+test_fused_add_rmsnorm.py::test_matches_reference[3-1000-fp32] PASSED    [ 38%]
+test_fused_add_rmsnorm.py::test_matches_reference[3-1000-fp16] PASSED    [ 44%]
+test_fused_add_rmsnorm.py::test_matches_reference[3-1000-bf16] PASSED    [ 50%]
+test_fused_add_rmsnorm.py::test_matches_reference[2-4096-fp32] PASSED    [ 55%]
+test_fused_add_rmsnorm.py::test_matches_reference[2-4096-fp16] PASSED    [ 61%]
+test_fused_add_rmsnorm.py::test_matches_reference[2-4096-bf16] PASSED    [ 66%]
+test_fused_add_rmsnorm.py::test_matches_reference[5-17-fp32] PASSED      [ 72%]
+test_fused_add_rmsnorm.py::test_matches_reference[5-17-fp16] PASSED      [ 77%]
+test_fused_add_rmsnorm.py::test_matches_reference[5-17-bf16] PASSED      [ 83%]
+test_fused_add_rmsnorm.py::test_zero_row_gives_zero_not_nan PASSED       [ 88%]
+test_fused_add_rmsnorm.py::test_large_values_do_not_overflow_in_fp16 PASSED [ 94%]
+test_fused_add_rmsnorm.py::test_rows_are_independent PASSED              [100%]
+
+============================== 18 passed in 1.79s ==============================</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：18 个全部通过，用时约 1.5 秒。注意第一行的 Python 版本是作者机器的 3.13；在 <code>python:3.12</code> 容器里会显示 3.12，GitHub 上的两台机器就是这样跑的。提交：<code>git commit -am "Fused kernel"</code>。</p>
+<p lang="en"><strong>How you know</strong>: All 18 pass in about 1.5 seconds. The first line shows Python 3.13 from the author’s machine; in the <code>python:3.12</code> container it says 3.12, which is how the two GitHub machines ran it. Commit: <code>git commit -am "Fused kernel"</code>.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：忘了设 <code>TRITON_INTERPRET=1</code>，或者在 <code>import triton</code> 之后才设。没有 GPU 时 Triton 会报找不到驱动之类的错误；本页的测试文件用 <code>setdefault</code> 在导入之前设好，就是为了避开这个。</p>
+<p lang="en"><strong>Common mistake</strong>: Forgetting <code>TRITON_INTERPRET=1</code>, or setting it after <code>import triton</code>. Without a GPU, Triton then fails with an error about a missing driver; this page’s test file sets it with <code>setdefault</code> before the import precisely to avoid that.</p>
+</details>
+<h3 lang="zh-CN">C · 故意改坏，证明测试有用</h3><h3 lang="en">C · Break it on purpose, prove the tests work</h3>
+<p lang="zh-CN"><strong>要做到</strong>：分别做两处修改，各跑一次测试，记下哪些测试失败、失败输出说明了什么，再改回来。第一处：把 <code>/ n</code> 改成 <code>/ BLOCK</code>。第二处：平方和改用存下去的输入类型的值 <code>s_stored</code>，不用 FP32。</p>
+<p lang="en"><strong>Goal</strong>: make two changes, one at a time, run the tests for each, record which tests fail and what the failing output says, then undo it. First: change <code>/ n</code> to <code>/ BLOCK</code>. Second: take the sum of squares from <code>s_stored</code>, the stored value in the input type, instead of FP32.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：先预测</span><span lang="en">Hint 1: predict first</span></summary>
+<p lang="zh-CN">第一处错误只在行长不是 2 的幂时有影响（行长是 2 的幂时 <code>BLOCK == n</code>）。先预测：哪几个形状会失败？误差大概多大？</p>
+<p lang="en">The first mistake only matters when the row length is not a power of two (when it is, <code>BLOCK == n</code>). Predict first: which shapes fail, and by roughly how much?</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：1.2% 和容差</span><span lang="en">Hint 2: 1.2% against the tolerances</span></summary>
+<p lang="zh-CN">行长 1000 时，均方被算小了 1000/1024 倍，RMS 小了 √(1000/1024) ≈ 0.988 倍，输出大了约 1.2%。拿这个数和每种类型的容差比一比。</p>
+<p lang="en">At a row of 1000, the mean square is too small by a factor 1000/1024, the RMS by √(1000/1024) ≈ 0.988, so the output is about 1.2% too large. Compare that with each dtype’s tolerance.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：C 部分</span><span lang="en">Step-by-step walkthrough: Part C</span></summary>
+<h4 lang="zh-CN">第 1 步 · 第一处：除以 BLOCK</h4><h4 lang="en">Step 1 · First mistake: dividing by BLOCK</h4>
+<p lang="zh-CN"><strong>为什么</strong>：这是最常见的一类真实错误：用错了「个数」。它在 hidden 是 2 的幂的模型上完全隐形，换一个 hidden 不是 2 的幂的模型才出问题。</p>
+<p lang="en"><strong>Why</strong>: This is the most common kind of real bug: the wrong count. It is invisible on models whose hidden size is a power of two and only shows on one whose hidden size is not.</p>
+<pre data-lang="sh">sed -i 's|tl.sum(s \* s, axis=0) / n |tl.sum(s * s, axis=0) / BLOCK|' fused_add_rmsnorm.py
+TRITON_INTERPRET=1 python -m pytest -q 2&gt;&amp;1 | tail -7</pre>
+<pre data-lang="text">=========================== short test summary info ============================
+FAILED test_fused_add_rmsnorm.py::test_matches_reference[3-1000-fp32] - Asser...
+FAILED test_fused_add_rmsnorm.py::test_matches_reference[3-1000-fp16] - Asser...
+FAILED test_fused_add_rmsnorm.py::test_matches_reference[5-17-fp32] - Asserti...
+FAILED test_fused_add_rmsnorm.py::test_matches_reference[5-17-fp16] - Asserti...
+FAILED test_fused_add_rmsnorm.py::test_matches_reference[5-17-bf16] - Asserti...
+5 failed, 13 passed in 1.68s</pre>
+<p lang="zh-CN">其中一个失败的详细输出（3 × 1000，FP32）：</p>
+<p lang="en">The detail of one failure (3 × 1000, FP32):</p>
+<pre data-lang="text">E       AssertionError: Tensor-likes are not close!
+E
+E       Mismatched elements: 2987 / 3000 (99.6%)
+E       Greatest absolute difference: 0.09781742095947266 at index (1, 490) (up to 1e-05 allowed)
+E       Greatest relative difference: 0.011929125525057316 at index (2, 594) (up to 1e-05 allowed)</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：最大相对误差 0.0119，正是提示 2 预测的 1.2%。失败的是行长 1000 和 17 的测试；1024 和 4096 的全部通过，符合预期。<strong>值得写进设计说明的一点</strong>：3 × 1000 的 BF16 没有失败，因为 1.2% 小于 BF16 的容差 1.6%。5 × 17 的 BF16 失败了，因为 BLOCK 是 32，输出大了 √(32/17) − 1 ≈ 37%。所以 BF16 的容差抓不到小的「个数」错误，这类错误要靠 FP32 的测试抓。</p>
+<p lang="en"><strong>How you know</strong>: The largest relative error is 0.0119, exactly the 1.2% hint 2 predicted. The tests with rows of 1000 and 17 fail; all those with 1024 and 4096 pass, as expected. <strong>A point worth putting into the design note</strong>: 3 × 1000 in BF16 does not fail, because 1.2% is below BF16’s tolerance of 1.6%. 5 × 17 in BF16 does fail, because BLOCK is 32 and the output is too large by √(32/17) − 1 ≈ 37%. So BF16’s tolerance cannot catch a small counting mistake; FP32 tests have to catch it.</p>
+<pre data-lang="sh">git checkout fused_add_rmsnorm.py</pre>
+<h4 lang="zh-CN">第 2 步 · 第二处：平方和不转 FP32</h4><h4 lang="en">Step 2 · Second mistake: no FP32 for the sum of squares</h4>
+<p lang="zh-CN"><strong>为什么</strong>：这是背景 3 说的那种「不报错、只给出全 0」的错误。它只在数值大时出现，普通的随机输入可能根本碰不到。</p>
+<p lang="en"><strong>Why</strong>: This is concept 3’s kind of bug that “reports nothing and just gives zeros”. It only shows with large values, and ordinary random inputs may never reach it.</p>
+<pre data-lang="sh">sed -i 's|tl.sum(s \* s, axis=0)|tl.sum(s_stored * s_stored, axis=0)|' fused_add_rmsnorm.py
+TRITON_INTERPRET=1 python -m pytest -q 2&gt;&amp;1 | tail -8</pre>
+<pre data-lang="text">=========================== short test summary info ============================
+FAILED test_fused_add_rmsnorm.py::test_matches_reference[1-1024-bf16] - Asser...
+FAILED test_fused_add_rmsnorm.py::test_matches_reference[7-1024-bf16] - Asser...
+FAILED test_fused_add_rmsnorm.py::test_matches_reference[3-1000-bf16] - Asser...
+FAILED test_fused_add_rmsnorm.py::test_matches_reference[2-4096-bf16] - Asser...
+FAILED test_fused_add_rmsnorm.py::test_matches_reference[5-17-bf16] - Asserti...
+FAILED test_fused_add_rmsnorm.py::test_large_values_do_not_overflow_in_fp16
+6 failed, 12 passed, 4 warnings in 1.76s</pre>
+<p lang="zh-CN">FP16 大数值那个测试的详细输出：</p>
+<p lang="en">The detail of the FP16 large-value test:</p>
+<pre data-lang="text">E       Mismatched elements: 2018 / 2048 (98.5%)
+E       Greatest absolute difference: 6.75 at index (1, 970) (up to 0.002 allowed)
+E       Greatest relative difference: 1.0 at index (0, 0) (up to 0.002 allowed)</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：FP16 下普通大小的输入全部通过，只有大数值的测试失败。相对误差正好是 1.0：输出全成了 0，和背景 3 算的一样（平方和溢出成 inf，rsqrt 得 0）。没有这个专门的测试，这个错误会一直藏到某个模型的激活值变大的那一天。</p>
+<p lang="en"><strong>How you know</strong>: In FP16 every ordinary-sized input passes and only the large-value test fails. The relative error is exactly 1.0: the output became all zeros, as concept 3 worked out (the sum of squares overflows to inf, rsqrt gives 0). Without that dedicated test, the bug would hide until the day some model’s activations grow large.</p>
+<p lang="zh-CN">BF16 的五个测试也全部失败了，但要读一下失败的内容，而不是只数个数：</p>
+<p lang="en">All five BF16 tests fail too, but read what the failure says instead of only counting:</p>
+<pre data-lang="text">E       Mismatched elements: 7164 / 7168 (99.9%)
+E       Greatest absolute difference: nan at index (0, 0) (up to 0.016 allowed)
+  .../triton/runtime/interpreter.py:725: RuntimeWarning: invalid value encountered in sqrt</pre>
+<p lang="zh-CN">这里输出是 NaN（5 × 17 那个则是 4704 这样毫无意义的大数），警告来自解释器自己的 <code>sqrt</code>。原因在 Triton 3.9.0 的 <code>interpreter.py</code> 里：NumPy 没有 BF16 类型，解释器把 BF16 存成 <code>uint16</code>（第 173–174 行的注释 “bfloat16 types are stored as uint16”），直接在 BF16 上做的运算其实是在原始位上算。所以这五个失败是<strong>解释器的局限</strong>，不是对 GPU 上会发生什么的预测。在 GPU 上，BF16 有和 FP32 一样的指数范围，不会溢出，这处错误表现为精度变差，可能落在容差之内也可能不在（<strong>未运行</strong>）。真正证明需要 FP32 累加的是 FP16 的大数值测试。</p>
+<p lang="en">Here the output is NaN (for 5 × 17 it is a meaningless large number such as 4704), and the warning comes from the interpreter’s own <code>sqrt</code>. The reason is in Triton 3.9.0’s <code>interpreter.py</code>: NumPy has no BF16 type, so the interpreter stores BF16 as <code>uint16</code> (the comment “bfloat16 types are stored as uint16” at lines 173–174), and arithmetic done directly in BF16 works on the raw bits. So these five failures are <strong>a limit of the interpreter</strong>, not a prediction of what a GPU does. On a GPU, BF16 has the same exponent range as FP32 and does not overflow; the mistake shows as lost precision that may or may not fall within tolerance (<strong>not run</strong>). The test that really proves FP32 accumulation is needed is the FP16 large-value one.</p>
+<pre data-lang="sh">git checkout fused_add_rmsnorm.py &amp;&amp; TRITON_INTERPRET=1 python -m pytest -q 2&gt;&amp;1 | tail -1</pre>
+<pre data-lang="text">============================== 18 passed in 1.79s ==============================</pre>
+<p lang="zh-CN"><strong>常见错误</strong>：看到「测试失败了」就满意，不看失败的数字。第一处错误的 1.2% 告诉你 BF16 的容差有多松；第二处错误里 BF16 的 NaN 告诉你解释器的边界。面试里能讲出这两点，比「我的测试都过了」有说服力得多。</p>
+<p lang="en"><strong>Common mistake</strong>: Being satisfied that “the tests failed” without reading the numbers. The 1.2% of the first mistake tells you how loose BF16’s tolerance is; the BF16 NaN in the second tells you where the interpreter’s limits are. Being able to explain those two points in an interview is far more convincing than “all my tests pass”.</p>
+</details>
+<h3 lang="zh-CN">D · 字节账和速度</h3><h3 lang="en">D · Byte accounting and speed</h3>
+<p lang="zh-CN"><strong>要做到</strong>：用一个小脚本算出背景 5 的数字；写好 <code>bench.py</code>，没有 GPU 时它要清楚地拒绝运行；按验收标准 5 选一条路线。</p>
+<p lang="en"><strong>Goal</strong>: compute concept 5’s numbers with a small script; write <code>bench.py</code> so that it clearly refuses to run without a GPU; take one of the two routes in acceptance criterion 5.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：怎么计时</span><span lang="en">Hint 1: how to time it</span></summary>
+<p lang="zh-CN"><code>triton.testing.do_bench</code> 会预热、多次运行、清缓存，返回毫秒。有效带宽 = 融合内核必须搬的字节 ÷ 时间，字节数用背景 5 的公式，不要用 <code>x.numel()</code> 之类凑出来的数。</p>
+<p lang="en"><code>triton.testing.do_bench</code> warms up, runs many times, flushes the cache, and returns milliseconds. Effective bandwidth = the bytes the fused kernel must move ÷ the time; use concept 5’s formula for the bytes, not something pieced together from <code>x.numel()</code>.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：D 部分</span><span lang="en">Step-by-step walkthrough: Part D</span></summary>
+<h4 lang="zh-CN">第 1 步 · 算字节账</h4><h4 lang="en">Step 1 · Do the byte accounting</h4>
+<p lang="zh-CN"><strong>为什么</strong>：先算出上限，测出来的数才有意义：「45 µs」本身什么也说明不了，「下限 112 µs 的 80%」才说明内核好不好。</p>
+<p lang="en"><strong>Why</strong>: Work out the bound first, and the measured number means something: “45 µs” alone says nothing, while “80% of the 112 µs bound” says whether the kernel is good.</p>
+<pre data-lang="py" data-file="bytes.py">H, B = 1024, 2                       # hidden size, bytes per BF16 element
+row = H * B
+tokens = 4096
+fused = 4 * row                      # read x, read residual, write residual, write y
+two = 5 * row                        # the two-kernel way reads the residual back once more
+total = fused * tokens + row         # + the weight, read once
+print("one row          :", row, "bytes")
+print("fused per token  :", fused, "bytes =", fused // 1024, "KiB")
+print("two kernels      :", two, "bytes =", two // 1024, "KiB")
+print("fused, 4096 tok  :", total, "bytes =", round(total / 1e6, 1), "MB")
+print("at 300 GB/s      :", round(total / 300e9 * 1e6, 1), "us (lower bound)")</pre>
+<pre data-lang="sh">python bytes.py</pre>
+<pre data-lang="text">one row          : 2048 bytes
+fused per token  : 8192 bytes = 8 KiB
+two kernels      : 10240 bytes = 10 KiB
+fused, 4096 tok  : 33556480 bytes = 33.6 MB
+at 300 GB/s      : 111.9 us (lower bound)</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：8 KiB 和 10 KiB 和 Phase 5 的字节账一致；33.6 MB、111.9 µs 就是背景 5 的数。这些都是<strong>估算</strong>：300 GB/s 是 L4 产品页上的峰值，实际能达到的带宽更低，所以真实时间会比 112 µs 长。</p>
+<p lang="en"><strong>How you know</strong>: 8 KiB and 10 KiB agree with Phase 5’s accounting; 33.6 MB and 111.9 µs are concept 5’s numbers. All of these are <strong>estimates</strong>: 300 GB/s is the peak on the L4 product page, real achievable bandwidth is lower, so the real time will be longer than 112 µs.</p>
+<h4 lang="zh-CN">第 2 步 · 写 bench.py</h4><h4 lang="en">Step 2 · Write bench.py</h4>
+<pre data-lang="py" data-file="bench.py">"""Time the fused kernel against the unfused PyTorch reference on a CUDA GPU.
+
+Effective bandwidth counts the bytes the fused kernel must move per call:
+read x, residual and weight, write residual and y.
+"""
+import sys
+
+import torch
+
+if not torch.cuda.is_available():
+    sys.exit("bench.py needs a CUDA GPU (Ampere or newer for Triton); "
+             "the CPU interpreter checks correctness only and says nothing about speed.")
+
+import triton.testing
+
+from fused_add_rmsnorm import fused_add_rmsnorm
+from reference import add_rmsnorm_reference
+
+HIDDEN = 1024                       # Qwen3-0.6B, as in Phase 5
+DTYPE = torch.bfloat16
+PEAK_GBPS = 300.0                   # NVIDIA L4 product page; change for another card
+
+
+def main():
+    print(torch.cuda.get_device_name(), "torch", torch.__version__)
+    print(f"{'tokens':&gt;7} {'fused us':&gt;9} {'eager us':&gt;9} {'speedup':&gt;8} {'fused GB/s':&gt;11} {'of peak':&gt;8}")
+    for tokens in (1, 8, 64, 256, 1024, 4096, 16384):
+        x = torch.randn(tokens, HIDDEN, device="cuda", dtype=DTYPE)
+        r = torch.randn_like(x)
+        w = torch.randn(HIDDEN, device="cuda", dtype=DTYPE)
+        t_fused = triton.testing.do_bench(lambda: fused_add_rmsnorm(x, r, w))
+        t_eager = triton.testing.do_bench(lambda: add_rmsnorm_reference(x, r, w))
+        nbytes = (4 * tokens * HIDDEN + HIDDEN) * x.element_size()
+        gbps = nbytes / (t_fused * 1e-3) / 1e9
+        print(f"{tokens:&gt;7} {t_fused * 1e3:&gt;9.1f} {t_eager * 1e3:&gt;9.1f} {t_eager / t_fused:&gt;7.2f}x"
+              f" {gbps:&gt;11.1f} {gbps / PEAK_GBPS:&gt;7.0%}")
+
+
+if __name__ == "__main__":
+    main()</pre>
+<pre data-lang="sh">python bench.py; echo "exit=$?"</pre>
+<pre data-lang="text">bench.py needs a CUDA GPU (Ampere or newer for Triton); the CPU interpreter checks correctness only and says nothing about speed.
+exit=1</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：在没有 GPU 的容器里它拒绝运行，并返回非零退出码（<code>llm practical</code> 工作流检查的就是这一点）。它不会在 CPU 上「测」出一个毫无意义的速度。</p>
+<p lang="en"><strong>How you know</strong>: In a container without a GPU it refuses to run and exits non-zero (that is what the <code>llm practical</code> workflow checks). It never “measures” a meaningless speed on the CPU.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：在解释器下计时，然后把数字写进设计说明。解释器的时间是 CPU 上 NumPy 的时间，和 GPU 毫无关系（背景 4）。</p>
+<p lang="en"><strong>Common mistake</strong>: Timing under the interpreter and putting the number into the design note. Interpreter time is NumPy time on a CPU and has nothing to do with a GPU (concept 4).</p>
+<h4 lang="zh-CN">第 3 步 · 选路线</h4><h4 lang="en">Step 3 · Pick a route</h4>
+<p lang="zh-CN"><strong>本地路线</strong>：到这里就够了。设计说明里写「速度未测，预测下限 112 µs（4096 个 token，L4）」。<strong>GPU 路线</strong>：如果你决定租一块 GPU（是否花这笔钱由你决定），在上面 <code>pip install -r requirements.txt</code>，先用 <code>TRITON_INTERPRET=0 python -m pytest -q</code> 在真的 GPU 上把测试跑一遍（BF16 残差在 GPU 上应当逐位相同，这时可以把测试里的解释器例外收紧），再运行 <code>python bench.py</code>。输出是这个形状，作者没有运行，下面只有表头和格式：</p>
+<p lang="en"><strong>Local route</strong>: you are done here. The design note says “speed not measured; predicted lower bound 112 µs (4096 tokens, L4)”. <strong>GPU route</strong>: if you decide to rent a GPU (spending that money is your call), run <code>pip install -r requirements.txt</code> there, first run the tests on the real GPU with <code>TRITON_INTERPRET=0 python -m pytest -q</code> (on a GPU the BF16 residual should be bit-exact, so you can tighten the interpreter exception), then run <code>python bench.py</code>. The output has this shape; the author did not run it, so only the header and format are shown:</p>
+<pre data-lang="text">&lt;GPU name&gt; torch 2.15.0+cu132
+ tokens  fused us  eager us  speedup  fused GB/s  of peak
+      1       …         …        …x          …        …
+    …
+  16384       …         …        …x          …        …</pre>
+<p lang="zh-CN">结果<strong>未运行</strong>。读表时注意：token 很少时时间被启动开销主导，带宽很低是正常的；token 多时「of peak」应该接近一个稳定值，那才是内核的真实水平。把它和 112 µs 的下限对比，写进设计说明。</p>
+<p lang="en">Results <strong>not run</strong>. Reading the table: with few tokens the time is dominated by launch overhead and low bandwidth is normal; with many tokens “of peak” should settle at a steady value, which is the kernel’s real level. Compare it with the 112 µs bound in the design note.</p>
+</details>
+<h3 lang="zh-CN">E · README 和 CI</h3><h3 lang="en">E · README and CI</h3>
+<p lang="zh-CN"><strong>要做到</strong>：README 写清楚一个陌生人怎样在五分钟内跑通测试；仓库里有一个 GitHub Actions 工作流，每次推送都在解释器下跑测试。</p>
+<p lang="en"><strong>Goal</strong>: a README that tells a stranger how to get the tests running in five minutes; a GitHub Actions workflow in the repository that runs the tests under the interpreter on every push.</p>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">分步详解：E 部分</span><span lang="en">Step-by-step walkthrough: Part E</span></summary>
+<h4 lang="zh-CN">第 1 步 · 写 README</h4><h4 lang="en">Step 1 · Write the README</h4>
+<p lang="zh-CN"><strong>为什么</strong>：招聘的人打开仓库，先看 README。它要在一屏之内回答：这是什么、怎么跑、跑出来是什么样、哪些没验证。</p>
+<p lang="en"><strong>Why</strong>: Someone hiring opens the repository and reads the README first. Within one screen it has to answer: what this is, how to run it, what a run looks like, and what has not been verified.</p>
+<pre data-lang="text" data-file="README.md"># fused_add_rmsnorm in Triton
+
+Residual add + RMSNorm in one Triton kernel, same contract as SGLang's
+`fused_add_rmsnorm` (both tensors updated in place).
+
+## Run the tests (no GPU needed)
+    docker run --rm -v "$PWD:/w" -w /w python:3.12 bash -c \
+      "pip install -q -r requirements.txt &amp;&amp; TRITON_INTERPRET=1 python -m pytest -v"
+Expected: 18 passed.
+
+## Benchmark (NVIDIA GPU, Ampere or newer)
+    python bench.py
+
+## What is and is not verified
+- Correctness: under Triton's CPU interpreter, FP32/FP16/BF16 (see DESIGN.md
+  for the BF16 rounding exception).
+- Speed: not measured. Predicted lower bound: 112 us for 4096 tokens on an L4.</pre>
+<h4 lang="zh-CN">第 2 步 · 加 CI</h4><h4 lang="en">Step 2 · Add CI</h4>
+<p lang="zh-CN"><strong>为什么</strong>：CI 让「测试能过」成为别人可以点开验证的事实，而不是你的一句话。</p>
+<p lang="en"><strong>Why</strong>: CI turns “the tests pass” into a fact others can click and check, instead of your word.</p>
+<pre data-lang="yaml" data-file=".github/workflows/tests.yml">name: tests
+on: [push, pull_request]
+jobs:
+  interpreter:
+    runs-on: ubuntu-24.04
+    container: python:3.12
+    steps:
+      - uses: actions/checkout@v4
+      - run: pip install -q -r requirements.txt
+      - run: TRITON_INTERPRET=1 python -m pytest -v</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：推送之后在仓库的 Actions 页看到绿色的勾。本页参考答案的工作流（本仓库的 <code>.github/workflows/llm-practical.yml</code>）还多跑了一台 arm64 机器，并检查 <code>bench.py</code> 在没有 GPU 时会失败。</p>
+<p lang="en"><strong>How you know</strong>: After a push, the repository’s Actions page shows a green tick. This page’s reference workflow (this repository’s <code>.github/workflows/llm-practical.yml</code>) also runs on an arm64 machine and checks that <code>bench.py</code> fails without a GPU.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：在 README 里写「快 2 倍」之类没有测过的数字。没测就写<strong>未测</strong>，并给出预测和依据；面试官更看重你知道哪些没验证。</p>
+<p lang="en"><strong>Common mistake</strong>: Writing an unmeasured figure such as “2× faster” in the README. If it was not measured, write <strong>not measured</strong> and give the prediction and its basis; interviewers value knowing what you have not verified.</p>
+</details>
+
+  <h2 id="writeup" lang="zh-CN">怎么写</h2><h2 id="writeup-en" lang="en">Writing it up</h2>
+<p lang="zh-CN"><code>DESIGN.md</code> 一页左右，按验收标准 6 的五个问题分节，再加「字节账」「两处故意的错误」「速度」三节。每节的论据都来自你自己仓库里的输出。骨架：</p>
+<p lang="en"><code>DESIGN.md</code> is about one page, with a section for each of acceptance criterion 6’s five questions, plus “Byte accounting”, “Two deliberate mistakes” and “Speed”. Every section’s evidence comes from output in your own repository. A skeleton:</p>
+<pre data-lang="text" data-file="DESIGN.md"># Design notes: fused_add_rmsnorm
+
+## One program per row
+## BLOCK = next_power_of_2(n), and the mask
+## FP32 for the sum of squares        (cite the FP16 large-value test and its output)
+## Tolerances                          (residual bit-exact; output a few ULPs per dtype;
+                                        the BF16 interpreter exception and why)
+## What the CPU interpreter proves and does not
+## Byte accounting                     (8 / 10 KiB per token; 33.6 MB; &gt;= 112 us on an L4, estimate)
+## Two deliberate mistakes             (failing output; why 3x1000 BF16 passed;
+                                        why the BF16 NaN is an interpreter artefact)
+## Speed                               (GPU table and model, or "not measured")
+## Next                                (autotune num_warps; rows too long for one block;
+                                        compare with SGLang's own kernel)</pre>
+<p lang="zh-CN">最后一节「下一步」体现你的判断：例如 hidden 很大时一行放不进一个程序的寄存器，需要分块循环；或者用 <code>triton.autotune</code> 选 <code>num_warps</code>。这些不要求做，写清楚为什么值得做即可。</p>
+<p lang="en">The last section, “Next”, shows your judgement: for instance, with a very large hidden size one row no longer fits in one program’s registers and needs a loop over chunks; or <code>triton.autotune</code> could pick <code>num_warps</code>. None of these are required; say clearly why each is worth doing.</p>
+
+  <h2 id="quiz" lang="zh-CN">自测</h2><h2 id="quiz-en" lang="en">Self-check</h2>
+<form class="quiz" data-quiz="llm/practical-1">
+  <div class="q" data-answer="c">
+    <p lang="zh-CN">1. 行长 1000 时，<code>BLOCK</code> 是多少，多出来的列怎么处理？</p><p lang="en">1. With a row length of 1000, what is <code>BLOCK</code>, and what happens to the extra lanes?</p>
+    <label><input type="radio" name="q1" value="a"> <span lang="zh-CN">1000；Triton 可以用任意块大小</span><span lang="en">1000; Triton takes any block size</span></label>
+    <label><input type="radio" name="q1" value="b"> <span lang="zh-CN">1024；多出来的 24 列读进来参与求和，除以 1024</span><span lang="en">1024; the 24 extra lanes are read, summed, and the sum divided by 1024</span></label>
+    <label><input type="radio" name="q1" value="c"> <span lang="zh-CN">1024；掩码 <code>cols &lt; n</code> 让它们读成 0、不写回，均值除以 1000</span><span lang="en">1024; the mask <code>cols &lt; n</code> makes them read as 0 and not be stored, and the mean divides by 1000</span></label>
+    <div class="why" hidden><span lang="zh-CN"><code>tl.arange</code> 要求 2 的幂。读成 0 对平方和没有影响，但个数必须是 n；C 部分第一处错误正是除以了 BLOCK。</span><span lang="en"><code>tl.arange</code> needs a power of two. Reading 0 adds nothing to the sum of squares, but the count must be n; Part C’s first mistake divides by BLOCK.</span></div>
+  </div>
+  <div class="q" data-answer="b">
+    <p lang="zh-CN">2. 「除以 BLOCK」这个错误，为什么 3 × 1000 的 BF16 测试没有抓到？</p><p lang="en">2. Why does the 3 × 1000 BF16 test not catch the “divide by BLOCK” mistake?</p>
+    <label><input type="radio" name="q2" value="a"> <span lang="zh-CN">BF16 的运算比 FP32 更准</span><span lang="en">BF16 arithmetic is more accurate than FP32</span></label>
+    <label><input type="radio" name="q2" value="b"> <span lang="zh-CN">误差约 1.2%（√(1024/1000) − 1），小于 BF16 1.6% 的容差</span><span lang="en">The error is about 1.2% (√(1024/1000) − 1), below BF16’s 1.6% tolerance</span></label>
+    <label><input type="radio" name="q2" value="c"> <span lang="zh-CN">解释器跳过了 BF16 的测试</span><span lang="en">The interpreter skipped the BF16 test</span></label>
+    <div class="why" hidden><span lang="zh-CN">容差要够松才能容纳正常的舍入，代价是抓不到小的系统误差。所以每种类型都要测，FP32 的测试负责抓这一类错误。</span><span lang="en">A tolerance must be loose enough for normal rounding, at the cost of missing small systematic errors. That is why every dtype is tested, and FP32 tests catch this kind of mistake.</span></div>
+  </div>
+  <div class="q" data-answer="a">
+    <p lang="zh-CN">3. 平方和在 FP16 里累加，一行 1024 个约 300 的数，输出会怎样？</p><p lang="en">3. With the sum of squares accumulated in FP16, for a row of 1024 values around 300, what is the output?</p>
+    <label><input type="radio" name="q3" value="a"> <span lang="zh-CN">全是 0：平方和溢出成 inf，rsqrt(inf) = 0，而且不报错</span><span lang="en">All zeros: the sum overflows to inf, rsqrt(inf) = 0, and nothing reports an error</span></label>
+    <label><input type="radio" name="q3" value="b"> <span lang="zh-CN">全是 NaN，PyTorch 会抛出异常</span><span lang="en">All NaN, and PyTorch raises an exception</span></label>
+    <label><input type="radio" name="q3" value="c"> <span lang="zh-CN">和 FP32 一样，只是慢一点</span><span lang="en">The same as FP32, only slower</span></label>
+    <div class="why" hidden><span lang="zh-CN">C 部分实测：相对误差正好是 1.0，也就是输出全为 0。只有专门的大数值测试抓到了它。</span><span lang="en">Measured in Part C: the relative error is exactly 1.0, meaning an all-zero output. Only the dedicated large-value test caught it.</span></div>
+  </div>
+  <div class="q" data-answer="c">
+    <p lang="zh-CN">4. 在 CPU 解释器下 18 个测试全部通过。下面哪一句可以写进简历？</p><p lang="en">4. All 18 tests pass under the CPU interpreter. Which sentence can go on a résumé?</p>
+    <label><input type="radio" name="q4" value="a"> <span lang="zh-CN">「融合内核比 PyTorch 快 2 倍」</span><span lang="en">“The fused kernel is 2× faster than PyTorch”</span></label>
+    <label><input type="radio" name="q4" value="b"> <span lang="zh-CN">「内核在 GPU 上验证正确」</span><span lang="en">“The kernel is verified correct on a GPU”</span></label>
+    <label><input type="radio" name="q4" value="c"> <span lang="zh-CN">「在 Triton 解释器下对三种类型验证了正确性；GPU 速度未测，按字节账预测 4096 个 token 在 L4 上不少于 112 µs」</span><span lang="en">“Correctness verified for three dtypes under the Triton interpreter; GPU speed not measured, predicted at no less than 112 µs for 4096 tokens on an L4 from the byte count”</span></label>
+    <div class="why" hidden><span lang="zh-CN">解释器证明算法、下标和类型选择，不证明速度，也不保证和 GPU 完全相同的舍入。说清楚测了什么、没测什么，比夸大的数字更有说服力。</span><span lang="en">The interpreter proves the algorithm, the indices and the type choices; it proves nothing about speed and does not guarantee GPU-identical rounding. Saying clearly what was and was not tested is more convincing than an inflated number.</span></div>
+  </div>
+  <div class="q" data-answer="b">
+    <p lang="zh-CN">5. SGLang 的 <code>forward_native</code> 用哪个值算 RMS？</p><p lang="en">5. Which value does SGLang’s <code>forward_native</code> use to compute the RMS?</p>
+    <label><input type="radio" name="q5" value="a"> <span lang="zh-CN">舍入回输入类型之后的新残差</span><span lang="en">The new residual after rounding to the input type</span></label>
+    <label><input type="radio" name="q5" value="b"> <span lang="zh-CN">FP32 的和；舍入只用于存下来的残差</span><span lang="en">The FP32 sum; rounding is only for the stored residual</span></label>
+    <label><input type="radio" name="q5" value="c"> <span lang="zh-CN">旧的残差</span><span lang="en">The old residual</span></label>
+    <div class="why" hidden><span lang="zh-CN">见背景 1。用舍入后的值也能跑通 FP32 的测试，只有 FP16/BF16 下才看得出差别，所以参考实现要逐行照着源代码写。</span><span lang="en">See concept 1. Using the rounded value still passes FP32 tests; only FP16/BF16 show the difference, which is why the reference must follow the source line by line.</span></div>
+  </div>
+  <button type="submit"><span lang="zh-CN">检查答案</span><span lang="en">Check answers</span></button>
+  <div class="result"></div>
+</form>
+
+  <h2 id="resources" lang="zh-CN">资料</h2><h2 id="resources-en" lang="en">Resources</h2>
+<p lang="zh-CN">全部可以免费阅读（下列网页于 2026-12-07 核对可以打开）。</p>
+<p lang="en">All free to read (the pages below were checked to load on 2026-12-07).</p>
+  <ul class="res">
+    <li><a href="https://triton-lang.org/main/getting-started/tutorials/01-vector-add.html">Triton tutorials · Vector Addition</a> <span class="lvl" lang="zh-CN">必读，程序、<code>program_id</code>、掩码（热身）</span><span class="lvl" lang="en">Required: programs, <code>program_id</code>, masks (warm-up)</span></li>
+    <li><a href="https://triton-lang.org/main/getting-started/tutorials/05-layer-norm.html">Triton tutorials · Layer Normalization</a> <span class="lvl" lang="zh-CN">必读，按行归约的写法，和本阶段最接近的官方例子（B 部分）</span><span class="lvl" lang="en">Required: row-wise reductions, the official example closest to this stage (Part B)</span></li>
+    <li><a href="https://triton-lang.org/main/programming-guide/chapter-3/debugging.html">Triton docs · Debugging Triton</a> <span class="lvl" lang="zh-CN">必读，<code>TRITON_INTERPRET=1</code> 解释器（背景 4）</span><span class="lvl" lang="en">Required: the <code>TRITON_INTERPRET=1</code> interpreter (concept 4)</span></li>
+    <li><a href="https://triton-lang.org/main/python-api/generated/triton.testing.do_bench.html">Triton docs · triton.testing.do_bench</a> <span class="lvl" lang="zh-CN">查手册，计时（D 部分）</span><span class="lvl" lang="en">Reference: timing (Part D)</span></li>
+    <li><a href="https://docs.pytorch.org/docs/2.15/testing.html">PyTorch 2.15 docs · torch.testing</a> <span class="lvl" lang="zh-CN">查手册，<code>assert_close</code> 的容差规则（A 部分）</span><span class="lvl" lang="en">Reference: <code>assert_close</code> and its tolerance rules (Part A)</span></li>
+    <li><a href="https://github.com/sgl-project/sglang/blob/v0.5.22/python/sglang/srt/layers/layernorm.py">SGLang v0.5.22 · layers/layernorm.py</a> <span class="lvl" lang="zh-CN">必读，<code>RMSNorm.forward_native</code>，参考实现的出处（A 部分）</span><span class="lvl" lang="en">Required: <code>RMSNorm.forward_native</code>, where the reference comes from (Part A)</span></li>
+    <li><a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/llm-inference-kernels/practical-1-fused-add-rmsnorm/lab">lab/ · fused_add_rmsnorm</a> <span class="lvl" lang="zh-CN">实战，本页的参考答案：内核、参考实现、测试、bench.py</span><span class="lvl" lang="en">Practical: this page’s reference solution: kernel, reference, tests, bench.py</span></li>
+  </ul>
+
+  <nav class="pn">
+    <a href="../phase-8-plugging-in/index.html"><span lang="zh-CN">← Phase 8 · 接入点与作品项目</span><span lang="en">← Phase 8 · Plugging In and the Capstone</span></a>
+    <a href="../index.html"><span lang="zh-CN">回到 LLM 推理内核总览（实战 2 筹备中）→</span><span lang="en">Back to the LLM Inference Kernels overview (Practical 2 is planned) →</span></a>
+  </nav>
+</div>
+<script src="../../../assets/diagram.js"></script>
+<script src="../../../assets/quiz.js"></script>
+<script src="../../../assets/rail.js" defer></script>
+<script src="../../../assets/code.js" defer></script>
+</body>
+</html>
