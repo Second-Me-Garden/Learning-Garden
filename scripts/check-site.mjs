@@ -78,6 +78,17 @@ for (const page of pages) {
         if (/\blang=/.test(m[0])) problems.push(`${rel}: div.${m[1]} must not carry lang (its children are paired)`);
       }
     }
+    // Reading aids (contract: Reading aids). Optional per lesson; when present they follow the same container rule.
+    for (const m of html.matchAll(/<div class="(plain|terms|wider)"[^>]*>/g)) {
+      if (/\blang=/.test(m[0])) problems.push(`${rel}: div.${m[1]} must not carry lang (its children are paired)`);
+    }
+    const nPlain = (html.match(/<div class="plain"/g) || []).length;
+    const nConcepts = (html.match(/<h3 lang="zh-CN">\d+\./g) || []).length;
+    if (nPlain && nPlain !== nConcepts) problems.push(`${rel}: ${nPlain} div.plain for ${nConcepts} numbered concepts (one each, or none)`);
+    for (const k of ['terms', 'wider']) {
+      const n = (html.match(new RegExp(`<div class="${k}"`, 'g')) || []).length;
+      if (n > 1) problems.push(`${rel}: ${n} div.${k} (at most 1)`);
+    }
   }
   // Practical stages (contract: "Practical stage pages"): a second track of project pages. They are not
   // lessons, so the lesson rules above do not apply; these are the mechanical parts of their own skeleton.
