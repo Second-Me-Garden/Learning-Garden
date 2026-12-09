@@ -1,0 +1,43 @@
+--- a/lg_config.cpp
++++ b/lg_config.cpp
+@@ -5,6 +5,7 @@
+ // Usage: ./lg_config THREADS ROUNDS
+ // Each round starts THREADS request threads at once; every thread looks up
+ // all prices and adds them up. All sums must equal the expected total.
++#include <atomic>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <mutex>
+@@ -23,17 +24,19 @@
+ };
+ 
+ PriceTable *table = nullptr;
+-bool table_ready = false;
++std::atomic<bool> table_ready{false};
+ std::mutex table_lock;
+ 
+ // Build the table once; afterwards return it without taking the lock.
++// The release store publishes the finished table: a thread whose acquire
++// load sees true also sees every write the builder made before the store.
+ const PriceTable &prices()
+ {
+-    if (!table_ready) {
++    if (!table_ready.load(std::memory_order_acquire)) {
+         std::lock_guard<std::mutex> g(table_lock);
+-        if (!table_ready) {
++        if (!table_ready.load(std::memory_order_relaxed)) {
+             table = new PriceTable(kItems);
+-            table_ready = true;
++            table_ready.store(true, std::memory_order_release);
+         }
+     }
+     return *table;
+@@ -50,7 +53,7 @@
+ {
+     delete table;
+     table = nullptr;
+-    table_ready = false;
++    table_ready.store(false, std::memory_order_relaxed);
+ }
+ 
+ } // namespace
