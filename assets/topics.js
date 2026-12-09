@@ -18,9 +18,14 @@ window.LG_TOPICS = {
       line: { "zh-CN": "CUDA 执行模型、内存层次、GEMM、带宽与剖析；云端 GPU 实验，Metal 作本地对照。", en: "The CUDA execution model, memory hierarchy, GEMMs, bandwidth and profiling; labs on a cloud GPU, Metal as the local counterpart." } },
     { id: "llm-inference-kernels", path: "topics/llm-inference-kernels/index.html", status: "ready",
       title: { "zh-CN": "推理引擎与 GPU 内核（SGLang）", en: "LLM Inference Kernels (SGLang)" },
-      line: { "zh-CN": "RadixAttention、prefill/decode、CUDA graphs、MoE、融合与量化如何对 GPU 内核提出要求，以及内核工程师从哪里切入。", en: "How RadixAttention, prefill/decode, CUDA graphs, MoE, fusion and quantization place requirements on GPU kernels, and where a kernel engineer plugs in." } }
+      line: { "zh-CN": "RadixAttention、prefill/decode、CUDA graphs、MoE、融合与量化如何对 GPU 内核提出要求，以及内核工程师从哪里切入。", en: "How RadixAttention, prefill/decode, CUDA graphs, MoE, fusion and quantization place requirements on GPU kernels, and where a kernel engineer plugs in." } },
+    { id: "quantum", path: "topics/quantum/index.html", status: "ready",
+      title: { "zh-CN": "量子：从 1900 年到今天", en: "Quantum: from 1900 to Today" },
+      line: { "zh-CN": "量子力学的来历与概念，第一次量子革命的技术，以及量子计算、通信、传感的真实进展；交互模拟 + Python 实验。", en: "Where quantum mechanics came from and what it says, the technologies of the first quantum revolution, and the real progress of quantum computing, communication and sensing; interactive simulations plus Python labs." } }
   ],
   relations: [
+    { a: "quantum", b: "gpu-cuda",
+      why: { "zh-CN": "在经典计算机上模拟 n 个 qubit 要存 2^n 个复数振幅、做大矩阵乘法，正是 GPU 擅长的线性代数；量子专题 Phase 7–8 的模拟器就是这样工作的。", en: "Simulating n qubits on a classical computer means storing 2^n complex amplitudes and multiplying large matrices, exactly the linear algebra GPUs are good at; the simulators of Quantum Phases 7–8 work this way." } },
     { a: "kernel-engineering", b: "llm-inference-kernels",
       why: { "zh-CN": "两种「kernel」：OS 内核管设备、内存与调度，GPU 内核在它之上跑推理；驱动与 DMA（Phase 5）正好接上 CUDA graphs 与显存布局。", en: "Two kinds of kernel: the OS kernel owns devices, memory and scheduling, and GPU kernels run on top of it; drivers and DMA (Phase 5) meet CUDA graphs and device-memory layouts here." } },
     { a: "gpu-cuda", b: "llm-inference-kernels",
