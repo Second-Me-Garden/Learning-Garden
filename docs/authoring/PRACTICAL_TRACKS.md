@@ -29,7 +29,7 @@ stage pages"); each track has its own syllabus with stages, labs and a verificat
 | --- | --- | --- | --- |
 | Kernel | Mac + arm64 QEMU guest | Linux sandbox (cross-built arm64, QEMU TCG) | `kernel-labs.yml` |
 | Parallel | Mac (Apple clang, lldb) or Linux (g++, gdb) | Linux x86 sandbox | `parallel-practical.yml`: x86 and arm64 Linux, macos-15 and macos-26 |
-| ROS 2 | Docker `ros:jazzy` on the Mac | Docker in the Linux sandbox | planned: ROS 2 container job on Linux runners |
+| ROS 2 | the `ros2-lab` container on the Mac; Docker Desktop for the image | `ros:jazzy-ros-base` container in the Linux sandbox | `ros2-practical.yml`: setup-ros + colcon, and the Docker image, on x86 and arm64 Linux |
 | GPU (CUDA) | Colab / rented NVIDIA GPU | compile with `nvcc` in the CUDA container; no GPU, GPU output 未运行 | planned: compile-only job |
 | LLM inference | rented NVIDIA GPU, or `python:3.12` container on the Mac for the interpreter | Triton kernels under the CPU interpreter, reference checks; GPU output 未运行 | `llm-practical.yml`: x86 and arm64 Linux, `TRITON_INTERPRET=1` |
 
@@ -55,7 +55,7 @@ and 2 are built (PR #20); they get the step-by-step walkthroughs this plan adds.
 3. A lock-free queue that holds up: bounded MPMC queue, stress and correctness tests, design note.
 4. A profile-driven optimisation: a slow program made fast step by step, with a report and scripts.
 
-### ROS 2 (4 stages, planned syllabus `ROS2_PRACTICAL_SYLLABUS.md`)
+### ROS 2 (4 stages, `ROS2_PRACTICAL_SYLLABUS.md`)
 
 1. A package you could ship: a C++ node with parameters, launch file, unit and launch tests, a Dockerfile and
    a green CI on GitHub Actions.
