@@ -1,0 +1,780 @@
+<!doctype html>
+<html lang="zh-CN" data-lang="zh-CN" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="google" content="notranslate">
+<link rel="icon" href="../../../assets/brand/favicon.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Practical 1 · The Concurrency Bug Range · Parallel Programming</title>
+<link rel="stylesheet" href="../../../assets/style.css">
+<script src="../../../assets/theme.js"></script>
+<script src="../../../assets/lang.js"></script>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="../../../index.html"><span class="mark" aria-hidden="true"><img src="../../../assets/brand/symbol.svg" alt=""></span><span class="wordmark">Learning Garden</span></a>
+    <a class="crumb" href="../index.html">Parallel Programming</a>
+    <span class="crumb current" aria-current="page">Practical 1 · Bug Range</span>
+    <span class="spacer"></span>
+    <button class="lang" type="button" title="Switch to English" aria-label="Switch to English">EN</button>
+    <button class="theme" type="button" title="切换明暗" aria-label="切换明暗">◐</button>
+  </header>
+
+  <p class="meta" lang="zh-CN">实战 1 / 4 · 约 2 周</p><p class="meta" lang="en">Practical 1 / 4 · about 2 weeks</p>
+  <h1>The Concurrency Bug Range <span class="en" lang="zh-CN">并发 bug 靶场：数据竞争、死锁、条件变量误用和伪共享，从症状查到根因</span><span class="en" lang="en">a data race, a deadlock, a condition-variable misuse and false sharing, traced from symptom to root cause</span></h1>
+<p class="lede" lang="zh-CN">八个阶段里，你见过的每个并发 bug 都是先告诉你原因、再让你看现象。真实工作反过来：你拿到的是一张工单，上面只有用户看到的现象，比如「数字偶尔不对」「进程卡住不动」「偶尔崩溃」「加了线程反而更慢」。这一阶段给你四个小程序，每个埋了一个真实项目里常见的并发 bug，每张工单只写症状。你要用 ThreadSanitizer、AddressSanitizer、调试器和测量把根因找出来，修好，证明修好了，再写成别人能检查的事后分析。</p>
+<p class="lede" lang="en">In the eight phases, every concurrency bug you met came with its cause first and its effect second. Real work runs the other way: you get a ticket that holds only what a user saw, such as “the numbers are sometimes wrong”, “the process hangs”, “it crashes now and then” or “more threads make it slower”. This stage hands you four small programs, each with one planted bug of a kind that real projects ship, and each ticket names only the symptom. You find the root cause with ThreadSanitizer, AddressSanitizer, a debugger and measurement, fix it, prove the fix, and write it up so that someone else can check it.</p>
+
+  <h2 id="brief" lang="zh-CN">任务</h2><h2 id="brief-en" lang="en">The brief</h2>
+<div class="goals">
+<span lang="zh-CN">把四张工单都处理到底。每一张都要做到：</span><span lang="en">Take all four tickets to the end. For each one:</span>
+<ul>
+<li lang="zh-CN">用工单给的命令让问题<strong>稳定复现</strong>，并记下复现一次要多久、多少次里出现几次。</li>
+<li lang="en"><strong>Reproduce</strong> the problem reliably with the ticket’s command, and note how long one reproduction takes and how often it shows.</li>
+<li lang="zh-CN">选对工具拿到证据：数据竞争用 TSan，内存越界用 ASan，卡住用调试器看每个线程的调用栈，变慢用测量和内存布局。</li>
+<li lang="en">Collect evidence with the right tool: TSan for data races, ASan for out-of-bounds memory, a debugger on every thread’s stack for a hang, measurement and the memory layout for a slowdown.</li>
+<li lang="zh-CN">把根因写成一句话：<strong>哪段代码违反了哪条规则</strong>。</li>
+<li lang="en">Write the root cause as one sentence: <strong>which code breaks which rule</strong>.</li>
+<li lang="zh-CN">做一个让那条规则重新成立的修复，每个修复是你自己仓库里的一个提交。</li>
+<li lang="en">Make a fix that makes that rule hold again, as one commit in a repository of your own.</li>
+<li lang="zh-CN">证明修好了：同一条命令连跑三遍都通过，原来报错的工具保持安静。</li>
+<li lang="en">Prove the fix: the same command passes three runs in a row, and the tool that reported the bug stays silent.</li>
+<li lang="zh-CN">写一页事后分析。</li>
+<li lang="en">Write a one-page post-mortem.</li>
+</ul>
+</div>
+<div class="note" lang="zh-CN">这四个 bug 是故意埋的，因为练习需要每次都能复现的故障。它们的样子都取自真实项目：双重检查锁定、按参数顺序加两把锁、条件变量用 <code>if</code> 而不是循环等待、每线程计数器挤在同一条缓存行里。</div>
+<div class="note" lang="en">These four bugs were planted on purpose, because practice needs failures that reproduce every time. Their shapes are all taken from real projects: double-checked locking, two locks taken in argument order, a condition variable waited on with <code>if</code> instead of a loop, and per-thread counters packed into one cache line.</div>
+
+  <h2 id="deliver" lang="zh-CN">交付物与验收标准</h2><h2 id="deliver-en" lang="en">Deliverables and acceptance</h2>
+<p lang="zh-CN"><strong>交付物</strong>：一个 git 仓库，里面有四个程序（第一个提交是原样的程序）、四个修复提交、四份事后分析（按本页「怎么写」一节的模板）。</p>
+<p lang="en"><strong>Deliverables</strong>: one git repository holding the four programs (the first commit is the programs as handed out), four fix commits, and four post-mortems (following the template in “Writing it up” below).</p>
+<p lang="zh-CN"><strong>验收标准</strong>：下面六条都成立，这一阶段就算完成。每一条都能由别人对着你的仓库检查。</p>
+<p lang="en"><strong>Acceptance criteria</strong>: the stage is done when all six hold. Each can be checked by someone else against your repository.</p>
+<ol>
+<li lang="zh-CN">每张工单一个修复提交，提交信息第一行说清改了什么，正文说清为什么；一个提交只修一个 bug。</li>
+<li lang="en">One fix commit per ticket; the first line of the message says what changes, the body says why; one commit fixes one bug.</li>
+<li lang="zh-CN">修好后的 <code>lg_config</code> 用 TSan 编译，<code>./lg_config 8 200</code> 连跑三遍，退出码 0，没有任何 TSan 报告。</li>
+<li lang="en">The fixed <code>lg_config</code>, built with TSan, passes <code>./lg_config 8 200</code> three times in a row with exit status 0 and no TSan report.</li>
+<li lang="zh-CN">修好后的 <code>lg_bank</code> 普通编译时 <code>./lg_bank 4 100000</code> 连跑三遍都在 60 秒内结束且总额正确；用 TSan 编译时 <code>./lg_bank 1 1000</code> 和 <code>./lg_bank 4 20000</code> 都没有报告。</li>
+<li lang="en">The fixed <code>lg_bank</code>, built normally, finishes <code>./lg_bank 4 100000</code> within 60 seconds three times in a row with the right total; built with TSan, <code>./lg_bank 1 1000</code> and <code>./lg_bank 4 20000</code> give no report.</li>
+<li lang="zh-CN">修好后的 <code>lg_jobs</code> 用 ASan 和 TSan 分别编译，<code>./lg_jobs 4 200000</code> 连跑三遍校验和正确，两种工具都没有报告。</li>
+<li lang="en">The fixed <code>lg_jobs</code>, built once with ASan and once with TSan, passes <code>./lg_jobs 4 200000</code> three times in a row with the right checksum and no report from either tool.</li>
+<li lang="zh-CN">修好后的 <code>lg_meter</code> 在你机器的核数 T 下（最多 8），吞吐量至少是原样程序在同样 T 下的 3 倍，并且比 1 个线程快。事后分析里有两个程序在 1、2、4、…、T 个线程下的数字表。</li>
+<li lang="en">The fixed <code>lg_meter</code>, at T = your machine’s core count (at most 8), reaches at least 3 times the throughput of the handed-out program at the same T and beats 1 thread. The post-mortem holds a table of both programs at 1, 2, 4, … T threads.</li>
+<li lang="zh-CN">每份事后分析都有：症状、复现命令、证据（引用工具输出的关键行）、一句话根因、修复和为什么这样修、验证输出、以及这个 bug 本来可以怎样更早被发现。</li>
+<li lang="en">Every post-mortem has: the symptom, the reproduction command, the evidence (the decisive lines of tool output, quoted), the root cause in one sentence, the fix and why it is the right one, the verification output, and how the bug could have been caught earlier.</li>
+</ol>
+<div class="note" lang="zh-CN">仓库里的 <code>scripts/parallel-labs/bug-range.sh</code> 会自动检查第 2 到第 5 条：它用原样程序确认每个 bug 能被复现和报告，再打上参考修复，确认三遍都干净。你可以把它对着你自己的修复跑（把你的 <code>.cpp</code> 换进去），但它不能代替你的事后分析。</div>
+<div class="note" lang="en">The repository’s <code>scripts/parallel-labs/bug-range.sh</code> checks criteria 2 to 5 automatically: it confirms on the handed-out programs that every bug reproduces and is reported, then applies the reference fixes and confirms three clean runs. You can run it against your own fixes (swap your <code>.cpp</code> files in), but it does not replace your post-mortems.</div>
+
+  <h2 id="prereq" lang="zh-CN">前置</h2><h2 id="prereq-en" lang="en">Prerequisites</h2>
+<ul>
+<li lang="zh-CN">学完 Phase 0–7，尤其是 Phase 0（缓存行和伪共享）、Phase 2（互斥锁、条件变量、死锁、TSan）和 Phase 3（acquire/release）。</li>
+<li lang="en">Phases 0–7, above all Phase 0 (cache lines and false sharing), Phase 2 (mutexes, condition variables, deadlock, TSan) and Phase 3 (acquire and release).</li>
+<li lang="zh-CN">一个支持 C++20、TSan 和 ASan 的编译器。Mac 上是命令行工具里的 Apple clang（Phase 2 已经用过 <code>-fsanitize=thread</code>），调试器用 <code>lldb</code>；Linux 上是 g++ 13 或更新，调试器用 <code>gdb</code>。</li>
+<li lang="en">A compiler with C++20, TSan and ASan. On the Mac that is Apple clang from the Command Line Tools (Phase 2 already used <code>-fsanitize=thread</code>), with <code>lldb</code> as the debugger; on Linux, g++ 13 or newer with <code>gdb</code>.</li>
+<li lang="zh-CN"><code>git</code>，以及会用它提交。</li>
+<li lang="en"><code>git</code>, and knowing how to commit with it.</li>
+</ul>
+
+  <h2 id="background" lang="zh-CN">背景知识</h2><h2 id="background-en" lang="en">Background</h2>
+<p lang="zh-CN">四个概念，每个只讲到够你完成任务为止。</p>
+<p lang="en">Four concepts, each taken only as far as the task needs.</p>
+<h3 lang="zh-CN">1. 并发 bug 的四种样子</h3><h3 lang="en">1. The four faces of a concurrency bug</h3>
+<p lang="zh-CN">用户看到的现象大致只有四种，每种对应一套首选工具。先按现象分类，再拿工具，比一上来就读代码快得多：</p>
+<p lang="en">What a user sees comes in roughly four kinds, and each has a tool to reach for first. Sorting by symptom before reaching for a tool is much faster than starting by reading the code:</p>
+<div class="table-wrap"><table class="cmp">
+<thead><tr><th><span lang="zh-CN">现象</span><span lang="en">Symptom</span></th><th><span lang="zh-CN">常见原因</span><span lang="en">Usual causes</span></th><th><span lang="zh-CN">首选工具</span><span lang="en">First tool</span></th></tr></thead>
+<tbody>
+<tr><td><span lang="zh-CN">结果偶尔不对</span><span lang="en">Results are sometimes wrong</span></td><td><span lang="zh-CN">数据竞争、发布不安全</span><span lang="en">data races, unsafe publication</span></td><td>ThreadSanitizer</td></tr>
+<tr><td><span lang="zh-CN">偶尔崩溃</span><span lang="en">Crashes now and then</span></td><td><span lang="zh-CN">越界、释放后使用，常常是某个并发前提被破坏的后果</span><span lang="en">out-of-bounds access, use after free, often the result of a broken concurrency assumption</span></td><td>AddressSanitizer</td></tr>
+<tr><td><span lang="zh-CN">卡住不动</span><span lang="en">Hangs</span></td><td><span lang="zh-CN">死锁、丢失的唤醒</span><span lang="en">deadlock, lost wake-ups</span></td><td><span lang="zh-CN">调试器看所有线程的栈；TSan 的死锁检测</span><span lang="en">a debugger on every thread’s stack; TSan’s deadlock detector</span></td></tr>
+<tr><td><span lang="zh-CN">线程越多越慢</span><span lang="en">More threads, slower</span></td><td><span lang="zh-CN">锁争用、伪共享、超额订阅</span><span lang="en">lock contention, false sharing, oversubscription</span></td><td><span lang="zh-CN">扩展性测量、内存布局、剖析器</span><span lang="en">a scaling measurement, the memory layout, a profiler</span></td></tr>
+</tbody>
+</table></div>
+<p lang="zh-CN">这张表只告诉你从哪里开始。崩溃的根因经常是数据竞争，卡住的根因也可能是条件变量用错，所以拿到第一份证据之后，还要问「这份证据是原因还是后果」。</p>
+<p lang="en">The table only tells you where to start. A crash is often caused by a data race, and a hang may come from a misused condition variable, so once you hold the first piece of evidence, ask whether it is the cause or a consequence.</p>
+<h3 lang="zh-CN">2. Sanitizer 看得见什么，看不见什么</h3><h3 lang="en">2. What a sanitizer can and cannot see</h3>
+<p lang="zh-CN"><strong>ThreadSanitizer</strong>（<code>-fsanitize=thread</code>）在编译时给每次内存访问插桩，运行时记录每个线程的「先后关系」（happens-before：同一把锁的解锁和下一次加锁、线程的创建和 join、原子量的 release 和 acquire 都会建立这种关系）。两个线程访问同一地址、至少一个是写、而两次访问之间没有先后关系，它就报告数据竞争。它只能看见<strong>这次运行实际执行到的</strong>代码，所以测试要覆盖可疑的路径；它让程序慢 5 到 15 倍、内存多用 5 到 10 倍。</p>
+<p lang="en"><strong>ThreadSanitizer</strong> (<code>-fsanitize=thread</code>) instruments every memory access at compile time and, at run time, records the happens-before relation between threads (an unlock and the next lock of the same mutex, a thread’s creation and its join, a release and an acquire on an atomic all create it). When two threads access the same address, at least one of them writes, and there is no happens-before between the two accesses, it reports a data race. It sees only the code <strong>this run actually executed</strong>, so the test has to drive the suspicious paths; it makes a program 5 to 15 times slower and uses 5 to 10 times more memory.</p>
+<p lang="zh-CN">TSan 还维护一张「锁顺序图」：线程拿着锁 A 再去拿锁 B，就记一条 A→B。图里出现环，就报告 <code>lock-order-inversion (potential deadlock)</code>，<strong>不需要死锁真的发生</strong>。本页在 Linux 上用 g++ 13 的 TSan 得到了这种报告；2026-12-07 在 GitHub 的 Mac（Apple clang 21）上，同一个程序即使设了 <code>TSAN_OPTIONS=detect_deadlocks=1</code> 也没有报告，所以 Mac 上查死锁靠调试器。</p>
+<p lang="en">TSan also keeps a lock-order graph: a thread that holds lock A and then takes lock B adds an edge A→B. A cycle in the graph is reported as <code>lock-order-inversion (potential deadlock)</code>, <strong>without the deadlock having to happen</strong>. This page got such reports from g++ 13’s TSan on Linux; on GitHub’s Macs (Apple clang 21) on 2026-12-07 the same program gave none even with <code>TSAN_OPTIONS=detect_deadlocks=1</code>, so on the Mac a deadlock is found with the debugger.</p>
+<p lang="zh-CN"><strong>AddressSanitizer</strong>（<code>-fsanitize=address</code>）在每块堆内存前后放「红区」，在一张影子内存里记下哪些字节可以访问，每次访问前先查表。越界读写、释放后使用、重复释放都会在<strong>发生的那一刻</strong>停下程序，并打印访问、分配（和释放）三处的调用栈。它不懂线程，但并发 bug 的后果经常就是一次越界。ASan 和 TSan 不能编进同一个程序，要分两次编译。</p>
+<p lang="en"><strong>AddressSanitizer</strong> (<code>-fsanitize=address</code>) puts red zones before and after every heap block, records in a shadow memory which bytes may be accessed, and checks that map before every access. An out-of-bounds read or write, a use after free or a double free stops the program <strong>at the moment it happens</strong> and prints the stacks of the access and of the allocation (and of the free). It knows nothing about threads, but the consequence of a concurrency bug is often exactly one out-of-bounds access. ASan and TSan cannot be built into the same program; build twice.</p>
+<p lang="zh-CN">两者共同的要求：带 <code>-g</code> 编译，报告里才有文件名和行号；优化开到 <code>-O1</code> 就够，<code>-O2</code> 以上可能把相关的访问合并掉。</p>
+<p lang="en">What both need: build with <code>-g</code> so the reports carry file names and line numbers; <code>-O1</code> is enough optimisation, and <code>-O2</code> and above may merge away the accesses that matter.</p>
+<h3 lang="zh-CN">3. 进程卡住了：先看 CPU，再看栈</h3><h3 lang="en">3. A stuck process: CPU first, then stacks</h3>
+<p lang="zh-CN">一个卡住的进程有两种：CPU 占用 0%，说明所有线程都在睡眠等待某样东西（锁、条件变量、I/O），这是死锁或丢失唤醒的样子；CPU 占用 100%，说明有线程在空转（自旋锁、忙等、活锁、死循环）。用 <code>top</code> 或 <code>ps -o %cpu</code> 看一眼就能分开。</p>
+<p lang="en">A stuck process comes in two kinds. At 0% CPU every thread is asleep waiting for something (a lock, a condition variable, I/O): that is what a deadlock or a lost wake-up looks like. At 100% CPU some thread is spinning (a spinlock, busy waiting, a livelock, an endless loop). A glance at <code>top</code> or <code>ps -o %cpu</code> tells them apart.</p>
+<p lang="zh-CN">然后把调试器附加到这个进程上，打印<strong>每一个</strong>线程的调用栈（gdb 是 <code>thread apply all bt</code>，lldb 是 <code>thread backtrace all</code>）。死锁时，你会看到一组线程各自停在加锁的那一行；再看每个线程<strong>已经拿着</strong>哪把锁、<strong>正在等</strong>哪把锁，画出来就是一个环。附加调试器不会改变进程的状态，所以这是看清一次「只出现一次」的死锁最可靠的办法。</p>
+<p lang="en">Then attach a debugger to the process and print the stack of <strong>every</strong> thread (<code>thread apply all bt</code> in gdb, <code>thread backtrace all</code> in lldb). In a deadlock you see a group of threads each stopped on a line that takes a lock; work out which lock each thread <strong>already holds</strong> and which it is <strong>waiting for</strong>, draw it, and you have a cycle. Attaching a debugger does not change the process’s state, which makes it the most reliable way to see a deadlock that happens only once.</p>
+<h3 lang="zh-CN">4. 修根因，然后证明它</h3><h3 lang="en">4. Fix the cause, then prove it</h3>
+<p lang="zh-CN">「让报告消失」和「修好」不是一回事。给计数器加一个 <code>volatile</code>、在可疑的地方加一句 <code>sleep</code>、把线程数改成 1，都能让某一次运行看起来正常，但那条被违反的规则仍然被违反着。好的修复能用一句话说清它恢复了哪条规则，比如「所有读者在看到 <code>ready</code> 为真之前，都能看到表的全部内容」。</p>
+<p lang="en">“The report went away” and “fixed” are different things. Making a counter <code>volatile</code>, adding a <code>sleep</code> in a suspicious place or setting the thread count to 1 can all make one run look fine, while the broken rule stays broken. A good fix can say in one sentence which rule it restores, for example “every reader that sees <code>ready</code> as true also sees the whole table”.</p>
+<p lang="zh-CN">证明要用和复现相同的命令：连跑三遍都过，原来报错的工具保持安静。并发 bug 是概率性的，一遍通过证明不了什么；三遍是这一阶段的最低要求，真实项目里会在 CI 上一直跑。</p>
+<p lang="en">The proof uses the same command as the reproduction: three runs in a row pass and the tool that reported the bug stays silent. Concurrency bugs are probabilistic, and one passing run proves nothing; three runs is the minimum for this stage, and a real project keeps running them in CI.</p>
+
+  <h2 id="diagram" lang="zh-CN">动画图解</h2><h2 id="diagram-en" lang="en">Animated diagram</h2>
+<h3 lang="zh-CN">从症状到工具</h3><h3 lang="en">From symptom to tool</h3>
+<div class="diagram">
+    <svg data-diagram viewBox="0 0 900 300" data-interval="2400"
+         data-captions='["四张工单，四种症状。每一列从上往下读：用户看到的现象、首先要拿的工具、那个工具给你的决定性证据。点「播放」逐列点亮。",
+           "工单 1 · 数字偶尔不对：在 x86 上几乎复现不了，所以靠 TSan。它报告读者在不拿锁的情况下读 table_ready，而写者在锁里写它。",
+           "工单 2 · 卡住，CPU 0%：附加调试器打印所有线程的栈，每个线程拿着一个账户的锁、等另一个账户的锁，连起来是一个环。TSan 用 1 个线程就能报出同样的环。",
+           "工单 3 · 偶尔崩溃：ASan 报告在队列数组开头之前 8 个字节处读，也就是下标 -1。问题变成：count_ 为什么会在 0 的时候被减一。",
+           "工单 4 · 线程越多越慢：测量扩展性，再看内存布局。8 字节的计数器挨在一起，几个线程的计数器落在同一条缓存行里。"]'
+         data-captions-en='["Four tickets, four symptoms. Read each column from top to bottom: what the user sees, the tool to reach for first, and the decisive evidence that tool gives you. Press Play to light the columns one by one.",
+           "Ticket 1 · numbers sometimes wrong: almost impossible to reproduce on x86, so TSan does the work. It reports that readers read table_ready without the lock while the writer writes it under the lock.",
+           "Ticket 2 · hangs at 0% CPU: attach a debugger and print the stack of every thread; each thread holds one account lock and waits for another, and the waits form a cycle. TSan reports the same cycle with a single thread.",
+           "Ticket 3 · crashes now and then: ASan reports a read 8 bytes before the start of the queue array, that is index -1. The question becomes why count_ is decremented when it is 0.",
+           "Ticket 4 · more threads, slower: measure the scaling, then look at the memory layout. The 8-byte counters sit next to each other, so the counters of several threads share one cache line."]'>
+      <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" style="fill: var(--ink-3)"/></marker></defs>
+      <text x="20" y="26" class="small" lang="zh-CN">症状 → 工具 → 证据</text><text x="20" y="26" class="small" lang="en">symptom → tool → evidence</text>
+      <g data-step="1"><rect class="box" x="20" y="45" width="185" height="58"/><text x="30" y="69" lang="zh-CN">1 数字偶尔不对</text><text x="30" y="69" lang="en">1 Wrong numbers</text><text x="30" y="90" class="small" lang="zh-CN">工单 1</text><text x="30" y="90" class="small" lang="en">ticket 1</text></g>
+      <path data-step="1" class="arrow" d="M112 103 L112 128"/>
+      <g data-step="1"><rect class="box" x="20" y="128" width="185" height="50"/><text x="30" y="158" class="mono" lang="zh-CN">TSan</text><text x="30" y="158" class="mono" lang="en">TSan</text></g>
+      <path data-step="1" class="arrow" d="M112 178 L112 203"/>
+      <g data-step="1"><rect class="box" x="20" y="203" width="185" height="62"/><text x="30" y="228" class="small" lang="zh-CN">table_ready 无锁读</text><text x="30" y="228" class="small" lang="en">unlocked read of</text><text x="30" y="250" class="small" lang="en">table_ready</text></g>
+      <g data-step="2"><rect class="box" x="245" y="45" width="185" height="58"/><text x="255" y="69" lang="zh-CN">2 卡住 · CPU 0%</text><text x="255" y="69" lang="en">2 Hang · 0% CPU</text><text x="255" y="90" class="small" lang="zh-CN">工单 2</text><text x="255" y="90" class="small" lang="en">ticket 2</text></g>
+      <path data-step="2" class="arrow" d="M337 103 L337 128"/>
+      <g data-step="2"><rect class="box" x="245" y="128" width="185" height="50"/><text x="255" y="158" class="mono" lang="zh-CN">gdb / lldb · TSan</text><text x="255" y="158" class="mono" lang="en">gdb / lldb · TSan</text></g>
+      <path data-step="2" class="arrow" d="M337 178 L337 203"/>
+      <g data-step="2"><rect class="box" x="245" y="203" width="185" height="62"/><text x="255" y="228" class="small" lang="zh-CN">拿 1 等 5，拿 5 等 1</text><text x="255" y="228" class="small" lang="en">holds 1 waits 5,</text><text x="255" y="250" class="small" lang="en">holds 5 waits 1</text></g>
+      <g data-step="3"><rect class="box" x="470" y="45" width="185" height="58"/><text x="480" y="69" lang="zh-CN">3 偶尔崩溃</text><text x="480" y="69" lang="en">3 Occasional crash</text><text x="480" y="90" class="small" lang="zh-CN">工单 3</text><text x="480" y="90" class="small" lang="en">ticket 3</text></g>
+      <path data-step="3" class="arrow" d="M562 103 L562 128"/>
+      <g data-step="3"><rect class="box" x="470" y="128" width="185" height="50"/><text x="480" y="158" class="mono" lang="zh-CN">ASan</text><text x="480" y="158" class="mono" lang="en">ASan</text></g>
+      <path data-step="3" class="arrow" d="M562 178 L562 203"/>
+      <g data-step="3"><rect class="box" x="470" y="203" width="185" height="62"/><text x="480" y="228" class="small" lang="zh-CN">读 slots_[-1]</text><text x="480" y="228" class="small" lang="en">read of slots_[-1]</text></g>
+      <g data-step="4"><rect class="box" x="695" y="45" width="185" height="58"/><text x="705" y="69" lang="zh-CN">4 越多越慢</text><text x="705" y="69" lang="en">4 More threads, slower</text><text x="705" y="90" class="small" lang="zh-CN">工单 4</text><text x="705" y="90" class="small" lang="en">ticket 4</text></g>
+      <path data-step="4" class="arrow" d="M787 103 L787 128"/>
+      <g data-step="4"><rect class="box" x="695" y="128" width="185" height="50"/><text x="705" y="158" class="mono" lang="zh-CN">扩展性 · 布局</text><text x="705" y="158" class="mono" lang="en">scaling · layout</text></g>
+      <path data-step="4" class="arrow" d="M787 178 L787 203"/>
+      <g data-step="4"><rect class="box" x="695" y="203" width="185" height="62"/><text x="705" y="228" class="small" lang="zh-CN">8 字节一格，同一行</text><text x="705" y="228" class="small" lang="en">8-byte slots,</text><text x="705" y="250" class="small" lang="en">one cache line</text></g>
+    </svg>
+  </div>
+
+  <h2 id="warmup" lang="zh-CN">热身</h2><h2 id="warmup-en" lang="en">Warm-up</h2>
+<p lang="zh-CN">热身做三件事：把四个程序取到你自己的仓库里，确认你的编译器带着 TSan 和 ASan，然后把四个程序各跑一遍，按第 1 节的表给四个症状分类。这一步不找原因，只记录现象。</p>
+<p lang="en">The warm-up does three things: put the four programs into a repository of your own, confirm that your compiler has TSan and ASan, and run each program once, sorting the four symptoms with the table in concept 1. This step looks for no causes; it only records what happens.</p>
+<div class="note" lang="zh-CN">本页的输出来自 2026-12-07 的实际运行：一台 Linux x86_64 云端机器（4 个 vCPU，Intel Xeon 2.30 GHz，没有超线程），Ubuntu 24.04，g++ 13.3.0，GNU gdb 15.1，目录是 <code>/root/range</code>。同一套检查当天也在 GitHub 的 Linux arm64 机器和两台 Apple Silicon Mac（macos-15、macos-26，虚拟化的 M1，3 核，Apple clang 21）上跑过，结果在 <code>parallel practical</code> 工作流里。地址、进程号和具体数字在你那里会不同；删掉的行用 <code>...</code> 表示。</div>
+<div class="note" lang="en">The output on this page comes from actual runs on 2026-12-07: a Linux x86_64 cloud machine (4 vCPUs, Intel Xeon 2.30 GHz, no SMT), Ubuntu 24.04, g++ 13.3.0, GNU gdb 15.1, in the directory <code>/root/range</code>. The same checks ran that day on GitHub’s Linux arm64 machine and on two Apple Silicon Macs (macos-15 and macos-26, a virtualised M1 with 3 cores, Apple clang 21); the results are in the <code>parallel practical</code> workflow. Addresses, process IDs and exact figures will differ for you; removed lines are shown as <code>...</code>.</div>
+<div class="lab">
+<h3 lang="zh-CN">热身 · 建仓库，分类四个症状</h3><h3 lang="en">Warm-up · Set up the repository and sort the four symptoms</h3>
+<ol>
+<li><span lang="zh-CN">取程序，放进你自己的 git 仓库。之后每个修复是这个仓库里的一个提交：</span><span lang="en">Fetch the programs and put them into a git repository of your own. Each fix will be one commit in it:</span>
+<pre data-lang="sh">git clone --depth 1 https://github.com/Second-Me-Garden/Learning-Garden.git
+cp -r Learning-Garden/topics/parallel-programming/practical-1-concurrency-bug-range/lab ~/range
+cd ~/range
+rm -r solutions                       # no peeking; the folder stays in the clone
+git init -q &amp;&amp; git add . &amp;&amp; git commit -q -m "range: the four programs as handed out"</pre>
+<span lang="zh-CN">删掉 <code>solutions</code> 是为了不在找原因之前看到答案。它还在 <code>Learning-Garden</code> 那份克隆里，做完之后可以对照。</span><span lang="en">Removing <code>solutions</code> keeps the answers out of sight until you have found the causes yourself. They stay in the <code>Learning-Garden</code> clone for comparing afterwards.</span></li>
+<li><span lang="zh-CN">确认编译器能编出 TSan 和 ASan 程序。下面这个一行程序故意越界读一个字节；能编译、运行时打印出 <code>heap-buffer-overflow</code>，ASan 就可用。TSan 的同样检查在 Phase 2 的实验里做过。</span><span lang="en">Confirm that the compiler can build TSan and ASan programs. The one-line program below reads one byte past the end on purpose; if it builds and prints <code>heap-buffer-overflow</code> when run, ASan works. The same check for TSan was done in the Phase 2 labs.</span>
+<pre data-lang="sh">echo 'int main(){ char *p = new char[4]; return p[4]; }' &gt; smoke.cpp
+c++ -g -fsanitize=address smoke.cpp -o smoke &amp;&amp; ./smoke 2&gt;&amp;1 | head -n 2</pre>
+<pre data-lang="text">=================================================================
+==20285==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x502000000014 at pc 0x560cc952c1ff bp 0x7ffccbd451e0 sp 0x7ffccbd451d0</pre>
+<span lang="zh-CN">在 Mac 上 <code>c++</code> 就是 Apple clang；在 Linux 上它通常指向 g++。Ubuntu 的 clang 18 包没有附带 sanitizer 运行库（链接时报 <code>cannot find libclang_rt.tsan</code>），这时就用 g++。</span><span lang="en">On the Mac, <code>c++</code> is Apple clang; on Linux it usually points at g++. Ubuntu’s clang 18 package ships without the sanitizer runtimes (linking fails with <code>cannot find libclang_rt.tsan</code>); use g++ there.</span></li>
+<li><span lang="zh-CN">普通编译四个程序。<code>-g</code> 留着，之后附加调试器时要用：</span><span lang="en">Build the four programs normally. Keep <code>-g</code>: you will need it when you attach a debugger:</span>
+<pre data-lang="sh">for p in lg_config lg_bank lg_jobs lg_meter; do
+  c++ -std=c++20 -O2 -g -pthread $p.cpp -o $p
+done</pre>
+</li>
+<li><span lang="zh-CN">每个程序按工单的命令跑一遍，记下现象。<code>lg_bank</code> 可能永远不结束，所以用 <code>timeout</code> 限时 20 秒（macOS 没有 <code>timeout</code>，可以在另一个终端里 <code>kill</code> 它，或者 <code>brew install coreutils</code> 后用 <code>gtimeout</code>；不想装软件就手动结束）：</span><span lang="en">Run each program with its ticket’s command and note what happens. <code>lg_bank</code> may never finish, so <code>timeout</code> limits it to 20 seconds (macOS has no <code>timeout</code>: <code>kill</code> it from another terminal, or use <code>gtimeout</code> after <code>brew install coreutils</code>; if you would rather install nothing, stop it by hand):</span>
+<pre data-lang="sh">./lg_config 8 200; echo "exit=$?"
+timeout 20 ./lg_bank 4 100000; echo "exit=$?"
+./lg_jobs 4 200000; echo "exit=$?"
+for t in 1 2 4; do ./lg_meter $t; done</pre>
+<pre data-lang="text">lg_config: 200 rounds x 8 threads, 0 wrong sums
+exit=0
+exit=124
+/bin/bash: line 1:  9556 Segmentation fault      ./lg_jobs 4 200000
+exit=139
+lg_meter:  1 threads  0.228 s    219.2 M incr/s  total 50000000
+lg_meter:  2 threads  3.546 s     28.2 M incr/s  total 100000000
+lg_meter:  4 threads  6.879 s     29.1 M incr/s  total 200000000</pre>
+<span lang="zh-CN">逐行读：<code>lg_config</code> 这次<strong>没有</strong>出错，这一点本身就是证据（见工单 1）。<code>lg_bank</code> 的退出码 124 是 <code>timeout</code> 杀掉它时给的，说明它卡住了。<code>lg_jobs</code> 的 139 是 128 + 11，也就是被 11 号信号 SIGSEGV 杀死。<code>lg_meter</code> 每个线程做同样多的工作，2 个线程的总吞吐量本该是 1 个线程的两倍，结果却掉到七分之一。</span><span lang="en">Read it line by line. <code>lg_config</code> did <strong>not</strong> go wrong this time, and that is itself evidence (see ticket 1). <code>lg_bank</code>’s exit status 124 comes from <code>timeout</code> killing it: it hung. <code>lg_jobs</code>’s 139 is 128 + 11, killed by signal 11, SIGSEGV. Every <code>lg_meter</code> thread does the same amount of work, so 2 threads should give twice the throughput of 1; instead it falls to a seventh.</span></li>
+<li><span lang="zh-CN">把结果填进第 1 节的表：工单 1 是「结果不对」，工单 2 是「卡住」，工单 3 是「崩溃」，工单 4 是「越多越慢」。这就决定了每张工单先拿哪个工具。</span><span lang="en">Put the results into the table of concept 1: ticket 1 is “wrong results”, ticket 2 “hangs”, ticket 3 “crashes” and ticket 4 “more threads, slower”. That decides which tool each ticket starts with.</span></li>
+</ol>
+</div>
+
+  <h2 id="assignment" lang="zh-CN">正式任务</h2><h2 id="assignment-en" lang="en">The assignment</h2>
+<p lang="zh-CN">四张工单，顺序随意。每张先给工单原文、复现命令和「修好」的样子；卡住时一层一层展开提示。每张工单最后还有一节「分步详解」，把一位工程师处理这张工单的完整过程一步一步写出来：每一步为什么做、敲什么命令、实际看到了什么、怎么确认这一步做对了、容易在哪里出错。建议先只看提示自己做，做完或者实在卡住时再展开分步详解对照。</p>
+<p lang="en">Four tickets, in any order. Each starts with the ticket as written, the command that reproduces it and what “fixed” looks like; open the hints one level at a time when you are stuck. Each ticket ends with a “Step-by-step walkthrough” that writes out the whole process of an engineer working the ticket: why each step, the command typed, what was actually seen, how to confirm the step went right, and where it is easy to go wrong. Try with the hints alone first, and open the walkthrough when you are done or truly stuck.</p>
+<p lang="zh-CN">每个修复的流程相同：在 <code>~/range</code> 里改代码，用复现时的同一条命令验证三遍，然后提交。提交信息第一行写「程序名: 改了什么」，正文写为什么。</p>
+<p lang="en">Every fix follows the same routine: change the code in <code>~/range</code>, verify three times with the same command that reproduced the bug, then commit. The first line of the message reads “program: what changes”; the body says why.</p>
+<h3 lang="zh-CN">工单 1 · lg_config：CI 的 TSan 任务变红了</h3><h3 lang="en">Ticket 1 · lg_config: the TSan job in CI went red</h3>
+<div class="note" lang="zh-CN"><strong>工单原文</strong>：「我们的价格表在第一次用到时才建，这样不报价的进程不用付这个代价。表建好之后读的时候不加锁，因为读比写多得多。功能测试一直是绿的，但上周加进 CI 的 TSan 任务每次都红。另外，arm64 服务器上偶尔有一次报价合计对不上，x86 上从没见过。」</div>
+<div class="note" lang="en"><strong>The ticket</strong>: “Our price table is built on first use, so that a process that never quotes a price never pays for it. Once built, it is read without a lock, because reads far outnumber writes. The functional tests have always been green, but the TSan job we added to CI last week is red every time. Also, once in a while a quote total comes out wrong on the arm64 servers; it has never been seen on x86.”</div>
+<pre data-lang="sh">c++ -std=c++20 -O1 -g -fsanitize=thread -pthread lg_config.cpp -o lg_config_tsan
+./lg_config_tsan 8 20</pre>
+<p lang="zh-CN"><strong>修好的样子</strong>：TSan 版本的 <code>./lg_config_tsan 8 200</code> 连跑三遍，每遍打印 <code>0 wrong sums</code>，退出码 0，没有 <code>WARNING: ThreadSanitizer</code>。</p>
+<p lang="en"><strong>Fixed looks like this</strong>: the TSan build passes <code>./lg_config_tsan 8 200</code> three times in a row, each printing <code>0 wrong sums</code>, with exit status 0 and no <code>WARNING: ThreadSanitizer</code>.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：从哪里看起</span><span lang="en">Hint 1: where to start</span></summary>
+<p lang="zh-CN">TSan 打印了好几份报告。先只看第一份的 <code>Location is</code> 那一行，它说出了被竞争的变量叫什么；后面几份报告是同一个问题的后果。</p>
+<p lang="en">TSan prints several reports. Read only the <code>Location is</code> line of the first one: it names the variable being raced on. The later reports are consequences of the same problem.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：报告说的是哪条规则</span><span lang="en">Hint 2: which rule the report is about</span></summary>
+<p lang="zh-CN">写 <code>table_ready</code> 的线程拿着锁，读它的线程（外层那个 <code>if</code>）没有。按 Phase 3 的说法：写者的写和读者的读之间有没有 happens-before？如果没有，读者看到 <code>true</code> 时，能保证看到表的内容吗？</p>
+<p lang="en">The thread that writes <code>table_ready</code> holds the lock; the thread that reads it (the outer <code>if</code>) does not. In Phase 3’s terms: is there a happens-before between the writer’s write and the reader’s read? If there is not, does a reader that sees <code>true</code> also see the table’s contents?</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：往哪个方向修</span><span lang="en">Hint 3: which way to fix it</span></summary>
+<p lang="zh-CN">要么让读者每次都拿锁（简单，但正是原作者想避免的），要么让 <code>table_ready</code> 成为一个原子量，写者用 release 存、读者用 acquire 读。注意 <code>std::call_once</code> 和函数内 <code>static</code> 在这里都不够用：这个程序每一轮都会 <code>reset()</code> 重建表。</p>
+<p lang="en">Either make readers take the lock every time (simple, but exactly what the original author wanted to avoid), or make <code>table_ready</code> an atomic that the writer stores with release and readers load with acquire. Note that neither <code>std::call_once</code> nor a function-local <code>static</code> is enough here: this program rebuilds the table with <code>reset()</code> every round.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">工单 1 的分步详解</span><span lang="en">Step-by-step walkthrough for ticket 1</span></summary>
+<h4 lang="zh-CN">第 1 步 · 先用普通版本试着复现</h4><h4 lang="en">Step 1 · Try to reproduce with the normal build</h4>
+<p lang="zh-CN"><strong>为什么</strong>：工单说功能测试一直是绿的。先亲眼确认这一点：如果普通版本就能稳定出错，事情会简单得多。</p>
+<p lang="en"><strong>Why</strong>: The ticket says the functional tests are always green. Confirm that first: if the normal build failed reliably, things would be much simpler.</p>
+<pre data-lang="sh">./lg_config 8 200; echo "exit=$?"</pre>
+<pre data-lang="text">lg_config: 200 rounds x 8 threads, 0 wrong sums
+exit=0</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：在 x86 上一般就是 0。这不说明没有 bug，只说明 x86 的内存模型（TSO，Phase 3）把它藏住了：x86 不会把两次写的先后对调，所以读者看到 <code>table_ready</code> 为真时，表通常已经写好。arm64 允许这种对调，这正是工单说「只在 arm64 上偶尔出错」的原因。</p>
+<p lang="en"><strong>How you know</strong>: On x86 it is usually 0. That does not mean there is no bug, only that x86’s memory model (TSO, Phase 3) hides it: x86 does not reorder two stores, so by the time a reader sees <code>table_ready</code> as true the table is usually written. arm64 allows that reordering, which is exactly why the ticket says it fails “only on arm64, once in a while”.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：跑了几遍都是 0 就关掉工单。症状复现不了的时候，要换一个能看见原因的工具，而不是下结论说没有 bug。</p>
+<p lang="en"><strong>Common mistake</strong>: Closing the ticket after a few runs of 0. When the symptom will not reproduce, switch to a tool that can see the cause; do not conclude that there is no bug.</p>
+<h4 lang="zh-CN">第 2 步 · 用 TSan 编译并运行</h4><h4 lang="en">Step 2 · Build with TSan and run</h4>
+<p lang="zh-CN"><strong>为什么</strong>：TSan 不靠运气。只要两次没有先后关系的访问在这次运行里都发生了，它就报告，不管 CPU 有没有真的把顺序弄乱。</p>
+<p lang="en"><strong>Why</strong>: TSan does not depend on luck. As long as two accesses without happens-before both happen in the run, it reports them, whether or not the CPU actually reordered anything.</p>
+<pre data-lang="sh">c++ -std=c++20 -O1 -g -fsanitize=thread -pthread lg_config.cpp -o lg_config_tsan
+./lg_config_tsan 8 20 &gt; t1.log 2&gt;&amp;1; echo "exit=$?"
+grep -c "WARNING: ThreadSanitizer" t1.log</pre>
+<pre data-lang="text">exit=66
+5</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：退出码 66 是 TSan 报告过问题之后给的退出码（Linux 上的默认值；Phase 2 讲过 Mac 上的情况）。一共 5 份报告。</p>
+<p lang="en"><strong>How you know</strong>: Exit status 66 is what TSan returns after reporting (the Linux default; Phase 2 covered the Mac). Five reports in all.</p>
+<h4 lang="zh-CN">第 3 步 · 读第一份报告</h4><h4 lang="en">Step 3 · Read the first report</h4>
+<p lang="zh-CN"><strong>为什么</strong>：第一份报告通常离原因最近，后面的往往是它的后果。先把第一份读透。</p>
+<p lang="en"><strong>Why</strong>: The first report is usually closest to the cause, and later ones are often its consequences. Understand the first one fully before moving on.</p>
+<pre data-lang="text">==================
+WARNING: ThreadSanitizer: data race (pid=9578)
+  Read of size 1 at 0x5583c777d068 by thread T2:
+    #0 prices /root/range/lg_config.cpp:32 (lg_config_tsan+0x153c) (BuildId: 45729ce81e27effa91b460b114a84ffe1ee0df60)
+...
+  Previous write of size 1 at 0x5583c777d068 by thread T1 (mutexes: write M0):
+    #0 prices /root/range/lg_config.cpp:36 (lg_config_tsan+0x172b) (BuildId: 45729ce81e27effa91b460b114a84ffe1ee0df60)
+...
+  Location is global '(anonymous namespace)::table_ready' of size 1 at 0x5583c777d068 (lg_config_tsan+0x5068)
+...
+SUMMARY: ThreadSanitizer: data race /root/range/lg_config.cpp:32 in prices</pre>
+<p lang="zh-CN">这份报告有四个关键信息，按这个顺序读：</p>
+<p lang="en">The report has four key facts; read them in this order:</p>
+<ul>
+<li lang="zh-CN"><code>Read of size 1 ... by thread T2</code>，位置 <code>lg_config.cpp:32</code>：线程 T2 在第 32 行读了 1 个字节。第 32 行是外层的 <code>if (!table_ready)</code>。注意这一行<strong>没有</strong>写 <code>mutexes:</code>，也就是读的时候什么锁都没拿。</li>
+<li lang="en"><code>Read of size 1 ... by thread T2</code> at <code>lg_config.cpp:32</code>: thread T2 read 1 byte on line 32, the outer <code>if (!table_ready)</code>. Note that this line has <strong>no</strong> <code>mutexes:</code>; the read held no lock.</li>
+<li lang="zh-CN"><code>Previous write ... by thread T1 (mutexes: write M0)</code>，位置 <code>lg_config.cpp:36</code>：T1 在拿着锁 M0 的情况下，在第 36 行（<code>table_ready = true;</code>）写了同一个字节。</li>
+<li lang="en"><code>Previous write ... by thread T1 (mutexes: write M0)</code> at <code>lg_config.cpp:36</code>: T1, holding lock M0, wrote the same byte on line 36 (<code>table_ready = true;</code>).</li>
+<li lang="zh-CN"><code>Location is global ... table_ready</code>：被竞争的是全局变量 <code>table_ready</code>。</li>
+<li lang="en"><code>Location is global ... table_ready</code>: the variable being raced on is the global <code>table_ready</code>.</li>
+<li lang="zh-CN">一把锁只有在<strong>两边都拿</strong>的时候才建立先后关系。写者拿了、读者没拿，等于没有。</li>
+<li lang="en">A lock creates happens-before only when <strong>both sides</strong> take it. The writer took it and the reader did not, so there is none.</li>
+</ul>
+<h4 lang="zh-CN">第 4 步 · 看其余四份报告是什么</h4><h4 lang="en">Step 4 · See what the other four reports are</h4>
+<p lang="zh-CN"><strong>为什么</strong>：要确认它们是同一个原因的后果，而不是另外的 bug。</p>
+<p lang="en"><strong>Why</strong>: To confirm that they are consequences of the same cause, not separate bugs.</p>
+<pre data-lang="sh">grep -n "Location is\|SUMMARY" t1.log</pre>
+<pre data-lang="text">23:  Location is global '(anonymous namespace)::table_ready' of size 1 at 0x5583c777d068 (lg_config_tsan+0x5068)
+49:SUMMARY: ThreadSanitizer: data race /root/range/lg_config.cpp:32 in prices
+75:  Location is heap block of size 24 at 0x720800001020 allocated by thread T1:
+110:SUMMARY: ThreadSanitizer: data race /usr/include/c++/13/bits/stl_iterator.h:1077 in __gnu_cxx::__normal_iterator&lt;long const*, std::vector&lt;long, std::allocator&lt;long&gt; &gt; &gt;::__normal_iterator(long const* const&amp;)
+136:  Location is heap block of size 24 at 0x720800001020 allocated by thread T1:
+171:SUMMARY: ThreadSanitizer: data race /usr/include/c++/13/bits/stl_iterator.h:1077 in __gnu_cxx::__normal_iterator&lt;long const*, std::vector&lt;long, std::allocator&lt;long&gt; &gt; &gt;::__normal_iterator(long const* const&amp;)
+203:  Location is heap block of size 32768 at 0x72b000000000 allocated by thread T1:
+246:SUMMARY: ThreadSanitizer: data race /root/range/lg_config.cpp:72 in operator()
+270:  Location is global '(anonymous namespace)::table' of size 8 at 0x5583c777d070 (lg_config_tsan+0x5070)
+296:SUMMARY: ThreadSanitizer: data race /root/range/lg_config.cpp:39 in prices</pre>
+<p lang="zh-CN">把大小对上号：24 字节的堆块是 <code>std::vector</code> 对象本身（三个指针，各 8 字节）；32768 字节是 4096 个 <code>long</code> 的价格数组；8 字节的全局变量是指针 <code>table</code>。也就是说，读者不加锁地读到了<strong>表的每一层</strong>：指针、vector 头、数组内容，而这些都是 T1 在锁里写的。它们全都源于同一件事：读者靠一个没有同步的 <code>table_ready</code> 判断「表已经好了」。</p>
+<p lang="en">Match the sizes: the 24-byte heap block is the <code>std::vector</code> object itself (three 8-byte pointers); the 32768 bytes are the price array of 4096 <code>long</code>s; the 8-byte global is the pointer <code>table</code>. So readers read <strong>every layer of the table</strong> without a lock: the pointer, the vector header and the array, all written by T1 under the lock. They all come from one thing: readers decide “the table is ready” from an unsynchronised <code>table_ready</code>.</p>
+<h4 lang="zh-CN">第 5 步 · 把根因写成一句话</h4><h4 lang="en">Step 5 · Write the root cause as one sentence</h4>
+<p lang="zh-CN">「<code>prices()</code> 在锁外读 <code>table_ready</code>，而它和锁内对 <code>table</code> 及表内容的写之间没有 happens-before，所以读者看到 <code>table_ready</code> 为真时，不保证能看到一张建好的表。」这就是经典的<strong>不正确的双重检查锁定</strong>。</p>
+<p lang="en">“<code>prices()</code> reads <code>table_ready</code> outside the lock, with no happens-before to the writes of <code>table</code> and the table’s contents made under the lock, so a reader that sees <code>table_ready</code> as true is not guaranteed to see a finished table.” This is the classic <strong>broken double-checked locking</strong>.</p>
+<h4 lang="zh-CN">第 6 步 · 选修法</h4><h4 lang="en">Step 6 · Choose the fix</h4>
+<p lang="zh-CN">有四种做法，逐个排除：</p>
+<p lang="en">There are four ways; rule them out one at a time:</p>
+<ul>
+<li lang="zh-CN"><code>std::call_once</code> 或函数内 <code>static</code>：最省事，但只能初始化一次，这个程序每轮都 <code>reset()</code>，所以不行。</li>
+<li lang="en"><code>std::call_once</code> or a function-local <code>static</code>: the easiest, but they initialise once only, and this program calls <code>reset()</code> every round, so they do not fit.</li>
+<li lang="zh-CN">读者每次都拿锁：正确，但每次报价都要过一把全局锁，正是原作者想避免的。</li>
+<li lang="en">Readers always take the lock: correct, but every quote then passes one global lock, which is what the original author wanted to avoid.</li>
+<li lang="zh-CN">把 <code>table_ready</code> 改成 <code>volatile bool</code>：<strong>错</strong>。C++ 的 <code>volatile</code> 不建立任何线程间的先后关系，TSan 照样报告，arm64 照样会乱序。</li>
+<li lang="en">Make <code>table_ready</code> a <code>volatile bool</code>: <strong>wrong</strong>. C++ <code>volatile</code> creates no happens-before between threads; TSan still reports it and arm64 still reorders.</li>
+<li lang="zh-CN">把 <code>table_ready</code> 改成 <code>std::atomic&lt;bool&gt;</code>：外层用 <code>load(acquire)</code>，写者在表建好之后 <code>store(true, release)</code>。release 存和看到这个值的 acquire 读之间建立 happens-before，于是写者在 store 之前做的所有写（指针、vector、数组），读者都看得到。<strong>选这个。</strong></li>
+<li lang="en">Make <code>table_ready</code> a <code>std::atomic&lt;bool&gt;</code>: the outer check uses <code>load(acquire)</code>, and the writer does <code>store(true, release)</code> after building the table. A release store and an acquire load that sees its value create happens-before, so every write the writer made before the store (pointer, vector, array) is visible to the reader. <strong>Choose this.</strong></li>
+</ul>
+<pre data-lang="cpp">// Build the table once; afterwards return it without taking the lock.
+// The release store publishes the finished table: a thread whose acquire
+// load sees true also sees every write the builder made before the store.
+const PriceTable &amp;prices()
+{
+    if (!table_ready.load(std::memory_order_acquire)) {
+        std::lock_guard&lt;std::mutex&gt; g(table_lock);
+        if (!table_ready.load(std::memory_order_relaxed)) {
+            table = new PriceTable(kItems);
+            table_ready.store(true, std::memory_order_release);
+        }
+    }
+    return *table;
+}</pre>
+<p lang="zh-CN">另外三处也要改：声明改成 <code>std::atomic&lt;bool&gt; table_ready{false};</code>，加 <code>#include &lt;atomic&gt;</code>，<code>reset()</code> 里改成 <code>table_ready.store(false, std::memory_order_relaxed);</code>。锁里面那次检查可以用 relaxed，因为锁已经提供了先后关系；<code>reset()</code> 在所有线程 join 之后才调用，join 也提供了先后关系。</p>
+<p lang="en">Three other places change too: the declaration becomes <code>std::atomic&lt;bool&gt; table_ready{false};</code>, add <code>#include &lt;atomic&gt;</code>, and <code>reset()</code> becomes <code>table_ready.store(false, std::memory_order_relaxed);</code>. The check inside the lock can be relaxed because the lock already provides happens-before; <code>reset()</code> runs only after every thread has been joined, and join provides it too.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：只把外层读改成 acquire，忘了把写改成 release（或反过来）。acquire 和 release 必须成对：只有一边，先后关系就不存在。</p>
+<p lang="en"><strong>Common mistake</strong>: Changing the outer read to acquire but leaving the write plain (or the other way round). Acquire and release work only as a pair: with one side alone there is no happens-before.</p>
+<h4 lang="zh-CN">第 7 步 · 验证三遍，然后提交</h4><h4 lang="en">Step 7 · Verify three times, then commit</h4>
+<pre data-lang="sh">c++ -std=c++20 -O1 -g -fsanitize=thread -pthread lg_config.cpp -o lg_config_tsan
+for i in 1 2 3; do ./lg_config_tsan 8 200; echo "exit=$?"; done</pre>
+<pre data-lang="text">lg_config: 200 rounds x 8 threads, 0 wrong sums
+exit=0
+lg_config: 200 rounds x 8 threads, 0 wrong sums
+exit=0
+lg_config: 200 rounds x 8 threads, 0 wrong sums
+exit=0</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：三遍都是退出码 0，没有任何 <code>WARNING</code>。验证用的是 200 轮，比复现时的 20 轮多十倍，给 TSan 更多机会。</p>
+<p lang="en"><strong>How you know</strong>: Exit status 0 three times and no <code>WARNING</code> at all. Verification uses 200 rounds, ten times the 20 used to reproduce, which gives TSan more chances.</p>
+<pre data-lang="sh">git commit -am "lg_config: publish the price table with acquire and release"</pre>
+</details>
+<h3 lang="zh-CN">工单 2 · lg_bank：转账服务偶尔整个卡住</h3><h3 lang="en">Ticket 2 · lg_bank: the transfer service sometimes freezes completely</h3>
+<div class="note" lang="zh-CN"><strong>工单原文</strong>：「每个账户一把锁，这样不同账户之间的转账可以并行。压测时服务有时会完全不动：不报错、不退出、CPU 也是 0。重启就好了。」</div>
+<div class="note" lang="en"><strong>The ticket</strong>: “Every account has its own lock, so that transfers between different accounts run in parallel. Under load the service sometimes stops dead: no error, no exit, and the CPU at 0. A restart makes it go away.”</div>
+<pre data-lang="sh">timeout 20 ./lg_bank 4 100000; echo "exit=$?"</pre>
+<p lang="zh-CN"><strong>修好的样子</strong>：<code>./lg_bank 4 100000</code> 连跑三遍，每遍都在 60 秒内打印 <code>total 8000 (want 8000)</code>；TSan 版本的 <code>./lg_bank_tsan 1 1000</code> 和 <code>./lg_bank_tsan 4 20000</code> 都没有报告。</p>
+<p lang="en"><strong>Fixed looks like this</strong>: <code>./lg_bank 4 100000</code> passes three times in a row, each printing <code>total 8000 (want 8000)</code> within 60 seconds; the TSan build gives no report for <code>./lg_bank_tsan 1 1000</code> or <code>./lg_bank_tsan 4 20000</code>.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：从哪里看起</span><span lang="en">Hint 1: where to start</span></summary>
+<p lang="zh-CN">「CPU 是 0」说明所有线程都在睡觉。让它卡住，然后把调试器附加上去，看每个线程停在哪一行。</p>
+<p lang="en">“The CPU at 0” means every thread is asleep. Let it hang, attach a debugger, and see which line each thread is stopped on.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：栈里要找什么</span><span lang="en">Hint 2: what to look for in the stacks</span></summary>
+<p lang="zh-CN">每个卡住的线程都在 <code>transfer()</code> 里加锁。对每个线程，弄清它<strong>已经拿着</strong>哪个账户的锁、<strong>正在等</strong>哪个账户的锁。在 <code>transfer</code> 那一帧里，<code>&amp;from - accounts</code> 就是 <code>from</code> 的账户编号。</p>
+<p lang="en">Every stuck thread is taking a lock in <code>transfer()</code>. For each thread, find which account’s lock it <strong>already holds</strong> and which it is <strong>waiting for</strong>. In the <code>transfer</code> frame, <code>&amp;from - accounts</code> is the account number of <code>from</code>.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：往哪个方向修</span><span lang="en">Hint 3: which way to fix it</span></summary>
+<p lang="zh-CN">两把锁的加锁顺序取决于参数顺序：A 给 B 转账先锁 A，B 给 A 转账先锁 B。让所有线程以同一个全局顺序拿锁（比如按地址），或者用 C++17 的 <code>std::scoped_lock</code> 一次拿两把。</p>
+<p lang="en">The order the two locks are taken in depends on the argument order: A paying B locks A first, B paying A locks B first. Make every thread take locks in one global order (by address, say), or take both at once with C++17’s <code>std::scoped_lock</code>.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">工单 2 的分步详解</span><span lang="en">Step-by-step walkthrough for ticket 2</span></summary>
+<h4 lang="zh-CN">第 1 步 · 复现并确认是「睡着的」卡住</h4><h4 lang="en">Step 1 · Reproduce, and confirm it is an “asleep” hang</h4>
+<p lang="zh-CN"><strong>为什么</strong>：卡住有两种（背景 3）。先分清是死锁一类（CPU 0%）还是空转一类（CPU 100%），后面用的方法不同。</p>
+<p lang="en"><strong>Why</strong>: There are two kinds of hang (concept 3). Tell a deadlock-like one (0% CPU) from a spinning one (100% CPU) first, because the next steps differ.</p>
+<pre data-lang="sh">c++ -std=c++20 -O0 -g -pthread lg_bank.cpp -o lg_bank_dbg
+./lg_bank_dbg 4 100000 &amp;
+sleep 3; ps -o pid,stat,pcpu,cmd -p $!</pre>
+<pre data-lang="text">  PID STAT %CPU CMD
+14579 Sl    0.0 ./lg_bank_dbg 4 100000</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：<code>%CPU</code> 是 0.0，<code>STAT</code> 是 <code>S</code>（可中断的睡眠）。进程还在，但没有一个线程在干活。这里特意用 <code>-O0</code> 编译，让调试器能看到所有局部变量和参数；这个 bug 和优化级别无关，<code>-O2</code> 版本一样会卡。</p>
+<p lang="en"><strong>How you know</strong>: <code>%CPU</code> is 0.0 and <code>STAT</code> is <code>S</code> (interruptible sleep). The process is alive, but no thread is working. It was built with <code>-O0</code> on purpose so that the debugger sees every local and argument; the bug does not depend on optimisation, and the <code>-O2</code> build hangs just the same.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：一看到卡住就 Ctrl-C 杀掉重来。卡住的那一刻就是最好的证据，先附加调试器把它保存下来。</p>
+<p lang="en"><strong>Common mistake</strong>: Pressing Ctrl-C the moment it hangs and starting over. The moment of the hang is the best evidence you will get; attach a debugger and capture it first.</p>
+<h4 lang="zh-CN">第 2 步 · 附加调试器，看每个线程停在哪里</h4><h4 lang="en">Step 2 · Attach a debugger and see where each thread stopped</h4>
+<p lang="zh-CN"><strong>为什么</strong>：卡住的线程停在哪一行，比任何猜测都可靠。</p>
+<p lang="en"><strong>Why</strong>: Where each stuck thread stopped is more reliable than any guess.</p>
+<pre data-lang="sh">gdb -q -p $(pgrep -n lg_bank_dbg) -batch -ex "info threads"</pre>
+<pre data-lang="text">  Id   Target Id                                       Frame
+  2    Thread 0x7f0cb33fc6c0 (LWP 14583) "lg_bank_dbg" futex_wait (private=0, expected=2, futex_word=0x564540725080 &lt;(anonymous namespace)::accounts+96&gt;) at ../sysdeps/nptl/futex-internal.h:146
+  3    Thread 0x7f0cb3bfd6c0 (LWP 14582) "lg_bank_dbg" futex_wait (private=0, expected=2, futex_word=0x564540725080 &lt;(anonymous namespace)::accounts+96&gt;) at ../sysdeps/nptl/futex-internal.h:146
+  4    Thread 0x7f0cb43fe6c0 (LWP 14581) "lg_bank_dbg" futex_wait (private=0, expected=2, futex_word=0x564540725020 &lt;(anonymous namespace)::accounts&gt;) at ../sysdeps/nptl/futex-internal.h:146
+  5    Thread 0x7f0cb4bff6c0 (LWP 14580) "lg_bank_dbg" futex_wait (private=0, expected=2, futex_word=0x564540725020 &lt;(anonymous namespace)::accounts&gt;) at ../sysdeps/nptl/futex-internal.h:146</pre>
+<p lang="zh-CN">四个工作线程全都在 <code>futex_wait</code> 里：这是 Linux 上一个线程等锁时睡觉的地方。<code>futex_word</code> 是它在等的那把锁的地址，gdb 还帮你标出了它在 <code>accounts</code> 数组里的位置。（线程 1 是 <code>main</code>，它在 <code>join</code> 里等工作线程，这里没有列出它的栈。）Mac 上的做法见第 3 步末尾。</p>
+<p lang="en">All four worker threads are in <code>futex_wait</code>, where a Linux thread sleeps while waiting for a lock. <code>futex_word</code> is the address of the lock it waits for, and gdb even marks its place in the <code>accounts</code> array. (Thread 1 is <code>main</code>, waiting in <code>join</code> for the workers; its stack is not shown here.) The Mac route is at the end of step 3.</p>
+<h4 lang="zh-CN">第 3 步 · 对每个线程，弄清它拿着什么、在等什么</h4><h4 lang="en">Step 3 · For each thread, work out what it holds and what it waits for</h4>
+<p lang="zh-CN"><strong>为什么</strong>：一个线程卡在加锁上不算死锁；一组线程互相等对方手里的锁才是。要证明是后者，得知道每个线程<strong>手里</strong>有什么。</p>
+<p lang="en"><strong>Why</strong>: One thread blocked on a lock is not a deadlock; a group of threads each waiting for a lock another of them holds is. To prove the latter you need to know what each thread <strong>holds</strong>.</p>
+<p lang="zh-CN">在每个线程里，跳到 <code>transfer</code> 这一帧（<code>frame function</code>），打印 <code>from</code> 和 <code>to</code> 的账户编号。这次是另一次卡住（地址不同），但结构一样：</p>
+<p lang="en">In each thread, jump to the <code>transfer</code> frame (<code>frame function</code>) and print the account numbers of <code>from</code> and <code>to</code>. This is a different hang (other addresses), with the same structure:</p>
+<pre data-lang="sh">args=()
+for t in 2 3 4 5; do
+  args+=(-ex "thread $t" -ex "frame function (anonymous namespace)::transfer"
+         -ex "print &amp;from - accounts" -ex "print &amp;to - accounts")
+done
+gdb -q -p $(pgrep -n lg_bank_dbg) -batch "${args[@]}"</pre>
+<pre data-lang="text">[Switching to thread 2 (Thread 0x7efdeddfc6c0 (LWP 14652))]
+#7  0x000056081b2cc403 in (anonymous namespace)::transfer (from=..., to=..., amount=8) at lg_bank.cpp:30
+30	    std::lock_guard&lt;std::mutex&gt; b(to.lock);
+$1 = 1
+$2 = 5
+[Switching to thread 3 (Thread 0x7efdee5fd6c0 (LWP 14651))]
+#7  0x000056081b2cc403 in (anonymous namespace)::transfer (from=..., to=..., amount=26) at lg_bank.cpp:30
+30	    std::lock_guard&lt;std::mutex&gt; b(to.lock);
+$3 = 5
+$4 = 1
+[Switching to thread 4 (Thread 0x7efdeedfe6c0 (LWP 14650))]
+#7  0x000056081b2cc3f0 in (anonymous namespace)::transfer (from=..., to=..., amount=15) at lg_bank.cpp:29
+29	    std::lock_guard&lt;std::mutex&gt; a(from.lock);
+$5 = 5
+$6 = 2
+[Switching to thread 5 (Thread 0x7efdef5ff6c0 (LWP 14649))]
+#7  0x000056081b2cc3f0 in (anonymous namespace)::transfer (from=..., to=..., amount=38) at lg_bank.cpp:29
+29	    std::lock_guard&lt;std::mutex&gt; a(from.lock);
+$7 = 5
+$8 = 7</pre>
+<p lang="zh-CN">把它整理成一张表。停在第 30 行的线程已经拿到了 <code>from</code> 的锁，正在等 <code>to</code> 的锁；停在第 29 行的线程什么都还没拿到，正在等 <code>from</code> 的锁：</p>
+<p lang="en">Turn it into a table. A thread stopped on line 30 already holds the <code>from</code> lock and waits for the <code>to</code> lock; a thread stopped on line 29 holds nothing yet and waits for the <code>from</code> lock:</p>
+<div class="table-wrap"><table class="cmp">
+<thead><tr><th><span lang="zh-CN">线程</span><span lang="en">Thread</span></th><th><span lang="zh-CN">停在</span><span lang="en">Stopped on</span></th><th><span lang="zh-CN">拿着</span><span lang="en">Holds</span></th><th><span lang="zh-CN">在等</span><span lang="en">Waits for</span></th></tr></thead>
+<tbody>
+<tr><td>2</td><td><span lang="zh-CN">第 30 行</span><span lang="en">line 30</span></td><td><span lang="zh-CN">账户 1</span><span lang="en">account 1</span></td><td><span lang="zh-CN">账户 5</span><span lang="en">account 5</span></td></tr>
+<tr><td>3</td><td><span lang="zh-CN">第 30 行</span><span lang="en">line 30</span></td><td><span lang="zh-CN">账户 5</span><span lang="en">account 5</span></td><td><span lang="zh-CN">账户 1</span><span lang="en">account 1</span></td></tr>
+<tr><td>4</td><td><span lang="zh-CN">第 29 行</span><span lang="en">line 29</span></td><td><span lang="zh-CN">无</span><span lang="en">nothing</span></td><td><span lang="zh-CN">账户 5</span><span lang="en">account 5</span></td></tr>
+<tr><td>5</td><td><span lang="zh-CN">第 29 行</span><span lang="en">line 29</span></td><td><span lang="zh-CN">无</span><span lang="en">nothing</span></td><td><span lang="zh-CN">账户 5</span><span lang="en">account 5</span></td></tr>
+</tbody>
+</table></div>
+<p lang="zh-CN"><strong>怎么确认</strong>：线程 2 拿着 1 等 5，线程 3 拿着 5 等 1：这是一个两个线程的环，谁也不会先放手。线程 4 和 5 只是排在账户 5 的锁后面，被连累了。你的那次卡住，账户编号会不同，环可能也更长，但总能找到一个环；找不到环，说明不是这个 bug。</p>
+<p lang="en"><strong>How you know</strong>: Thread 2 holds 1 and waits for 5; thread 3 holds 5 and waits for 1: a two-thread cycle in which neither will let go first. Threads 4 and 5 are only queued behind account 5’s lock and got caught up. In your hang the account numbers will differ and the cycle may be longer, but there will always be a cycle; if there is none, it is not this bug.</p>
+<p lang="zh-CN"><strong>在 Mac 上</strong>，同样的事用 lldb 做。lldb 在栈里直接打印 <code>from</code> 和 <code>to</code> 的地址，不用换算账户编号。下面是 2026-12-07 在 GitHub 的 macos-26 运行器（虚拟化的 M1，Apple clang 21）上的一次真实卡住，每个线程只留了第 6 帧，即 <code>transfer</code> 那一帧：</p>
+<p lang="en"><strong>On the Mac</strong> the same is done with lldb, which prints the addresses of <code>from</code> and <code>to</code> right in the stack, so no account numbers need working out. Below is a real hang on GitHub’s macos-26 runner (a virtualised M1, Apple clang 21) on 2026-12-07; for each thread only frame 6, the <code>transfer</code> frame, is kept:</p>
+<pre data-lang="sh">ps -o pid,stat,%cpu,command -p "$pid"
+sudo lldb -p "$pid" --batch -o "thread list" -o "thread backtrace all -c 9"</pre>
+<pre data-lang="text">  PID STAT  %CPU COMMAND
+ 1918 S&lt;     0.0 /Users/runner/work/_temp/lg_bank_dbg 4 100000
+...
+* thread #1: tid = 0x3750, 0x000000018a142af8 libsystem_kernel.dylib`__ulock_wait + 8, queue = 'com.apple.main-thread', stop reason = signal SIGSTOP
+  thread #2: tid = 0x3752, 0x000000018a1439dc libsystem_kernel.dylib`__psynch_mutexwait + 8
+  thread #3: tid = 0x3753, 0x000000018a1439dc libsystem_kernel.dylib`__psynch_mutexwait + 8
+  thread #4: tid = 0x3754, 0x000000018a1439dc libsystem_kernel.dylib`__psynch_mutexwait + 8
+  thread #5: tid = 0x3755, 0x000000018a1439dc libsystem_kernel.dylib`__psynch_mutexwait + 8
+...
+* thread #2
+    frame #6: 0x000000010259d7ac lg_bank_dbg`(anonymous namespace)::transfer(from=0x00000001025a4120, to=0x00000001025a4090, amount=14) at lg_bank.cpp:29:33
+  thread #3
+    frame #6: 0x000000010259d7ac lg_bank_dbg`(anonymous namespace)::transfer(from=0x00000001025a4168, to=0x00000001025a4120, amount=26) at lg_bank.cpp:29:33
+  thread #4
+    frame #6: 0x000000010259d7b8 lg_bank_dbg`(anonymous namespace)::transfer(from=0x00000001025a4168, to=0x00000001025a4120, amount=45) at lg_bank.cpp:30:33
+  thread #5
+    frame #6: 0x000000010259d7b8 lg_bank_dbg`(anonymous namespace)::transfer(from=0x00000001025a4120, to=0x00000001025a4168, amount=25) at lg_bank.cpp:30:33</pre>
+<p lang="zh-CN">读法相同：线程 4 停在第 30 行，拿着 <code>…168</code> 等 <code>…120</code>；线程 5 停在第 30 行，拿着 <code>…120</code> 等 <code>…168</code>，这就是环。线程 2 和 3 停在第 29 行，排在 <code>…120</code> 和 <code>…168</code> 后面。主线程在 <code>__ulock_wait</code> 里（它在 <code>join</code>），等锁的线程在 <code>__psynch_mutexwait</code> 里，<code>%CPU</code> 同样是 0.0。运行器上附加进程用了 <code>sudo</code>；在你自己的 Mac 上，系统可能会先弹窗要你授权调试，本页没有在个人 Mac 上核对这一步。</p>
+<p lang="en">It reads the same way: thread 4, on line 30, holds <code>…168</code> and waits for <code>…120</code>; thread 5, on line 30, holds <code>…120</code> and waits for <code>…168</code>: that is the cycle. Threads 2 and 3, on line 29, are queued behind <code>…120</code> and <code>…168</code>. The main thread is in <code>__ulock_wait</code> (it is in <code>join</code>), the threads waiting for locks are in <code>__psynch_mutexwait</code>, and <code>%CPU</code> is 0.0 again. On the runner, attaching took <code>sudo</code>; on your own Mac the system may first ask you to authorise debugging, a step this page did not check on a personal Mac.</p>
+<h4 lang="zh-CN">第 4 步 · 用 TSan 在不卡住的情况下证明它</h4><h4 lang="en">Step 4 · Prove it with TSan without hanging</h4>
+<p lang="zh-CN"><strong>为什么</strong>：调试器只能看到已经发生的那一次卡住。TSan 的锁顺序图能在死锁<strong>还没发生</strong>时就证明它可能发生，而且结果稳定，适合放进 CI。</p>
+<p lang="en"><strong>Why</strong>: The debugger sees only a hang that has already happened. TSan’s lock-order graph proves that a deadlock <strong>can</strong> happen before it does, and gives the same answer every time, which suits CI.</p>
+<pre data-lang="sh">c++ -std=c++20 -O1 -g -fsanitize=thread -pthread lg_bank.cpp -o lg_bank_tsan
+./lg_bank_tsan 1 1000 &gt; t2.log 2&gt;&amp;1; echo "exit=$?"
+head -n 11 t2.log</pre>
+<pre data-lang="text">exit=66
+==================
+WARNING: ThreadSanitizer: lock-order-inversion (potential deadlock) (pid=14675)
+  Cycle in lock order graph: M0 (0x5620001460b0) =&gt; M1 (0x5620001460e0) =&gt; M0
+
+  Mutex M1 acquired here while holding mutex M0 in thread T1:
+    #0 pthread_mutex_lock ../../../../src/libsanitizer/tsan/tsan_interceptors_posix.cpp:1341 (libtsan.so.2+0x59a13) (BuildId: 2a13a7710e361d06f7babbea53065ca2be93f738)
+    #1 __gthread_mutex_lock /usr/include/x86_64-linux-gnu/c++/13/bits/gthr-default.h:749 (lg_bank_tsan+0x16c3) (BuildId: ce8a9ca2cd5c97a13bb5afd33e192318fe0f6b8b)
+    #2 std::mutex::lock() /usr/include/c++/13/bits/std_mutex.h:113 (lg_bank_tsan+0x16c3)
+    #3 std::lock_guard&lt;std::mutex&gt;::lock_guard(std::mutex&amp;) /usr/include/c++/13/bits/std_mutex.h:249 (lg_bank_tsan+0x16c3)
+    #4 transfer /root/range/lg_bank.cpp:30 (lg_bank_tsan+0x16c3)
+    #5 operator() /root/range/lg_bank.cpp:52 (lg_bank_tsan+0x16c3)</pre>
+<p lang="zh-CN">注意用的是 <strong>1 个</strong>线程。4 个线程时程序会在 TSan 来得及报告之前真的死锁（这次验证里，TSan 版本用 4 个线程各做 2000 笔转账，卡住直到 30 秒时被 <code>timeout</code> 杀掉，什么也没打印）。1 个线程不可能死锁，但它先后做了「拿 1 再拿 5」和「拿 5 再拿 1」这样的转账，锁顺序图里就出现了 <code>M0 =&gt; M1 =&gt; M0</code> 这个环，这已经足够证明。<code>#4 transfer ... lg_bank.cpp:30</code> 指向第二把锁的那一行。</p>
+<p lang="en">Note the <strong>single</strong> thread. With 4 threads the program really deadlocks before TSan gets to report (in the checking run, the TSan build with 4 threads of 2000 transfers each hung until <code>timeout</code> killed it at 30 seconds, printing nothing). One thread cannot deadlock, but it makes transfers that take “1 then 5” and “5 then 1”, so the cycle <code>M0 =&gt; M1 =&gt; M0</code> appears in the lock-order graph, and that is proof enough. <code>#4 transfer ... lg_bank.cpp:30</code> points at the line that takes the second lock.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：在 Mac 上期待同样的报告。2026-12-07 在 GitHub 的 Mac（Apple clang 21）上，同样的程序即使设了 <code>TSAN_OPTIONS=detect_deadlocks=1</code> 也没有打印锁顺序报告。Mac 上请走第 2、3 步的 lldb 路线。</p>
+<p lang="en"><strong>Common mistake</strong>: Expecting the same report on the Mac. On GitHub’s Macs (Apple clang 21) on 2026-12-07, the same program printed no lock-order report even with <code>TSAN_OPTIONS=detect_deadlocks=1</code>. On the Mac, take the lldb route of steps 2 and 3.</p>
+<h4 lang="zh-CN">第 5 步 · 根因和修法</h4><h4 lang="en">Step 5 · Root cause and fix</h4>
+<p lang="zh-CN">根因一句话：「<code>transfer()</code> 按参数顺序先锁 <code>from</code> 再锁 <code>to</code>，所以方向相反的两笔转账会以相反的顺序拿同样两把锁，形成环形等待。」</p>
+<p lang="en">The root cause in one sentence: “<code>transfer()</code> locks <code>from</code> and then <code>to</code> in argument order, so two transfers in opposite directions take the same two locks in opposite orders and wait in a cycle.”</p>
+<p lang="zh-CN">修法有两种，效果相同：(a) 全局规定一个顺序，比如总是先锁地址小的那把；(b) 用 <code>std::scoped_lock</code> 一次拿两把，它内部用避免死锁的算法（和 <code>std::lock</code> 相同），不管参数顺序如何都不会形成环。选 (b)：一行代码，不用自己维护顺序规则，以后再加第三把锁也不会出错。</p>
+<p lang="en">Two fixes work equally well: (a) define one global order, for example always lock the lower address first; (b) take both at once with <code>std::scoped_lock</code>, which uses a deadlock-avoidance algorithm inside (the same as <code>std::lock</code>) and forms no cycle whatever the argument order. Choose (b): one line, no ordering rule to maintain, and nothing breaks if a third lock is added later.</p>
+<pre data-lang="cpp">bool transfer(Account &amp;from, Account &amp;to, long amount)
+{
+    std::scoped_lock both(from.lock, to.lock);
+    if (from.balance &lt; amount) return false;
+    from.balance -= amount;
+    to.balance += amount;
+    return true;
+}</pre>
+<p lang="zh-CN"><strong>常见错误</strong>：用 <code>try_lock</code> 加「拿不到就放手重试」。它能避免死锁，但在争用下会变成活锁（CPU 100%，什么也没做成），而且很难证明对。</p>
+<p lang="en"><strong>Common mistake</strong>: Using <code>try_lock</code> with “release and retry when it fails”. It avoids the deadlock, but under contention it turns into a livelock (100% CPU, nothing done), and it is hard to prove correct.</p>
+<h4 lang="zh-CN">第 6 步 · 验证并提交</h4><h4 lang="en">Step 6 · Verify and commit</h4>
+<pre data-lang="sh">c++ -std=c++20 -O2 -g -pthread lg_bank.cpp -o lg_bank
+c++ -std=c++20 -O1 -g -fsanitize=thread -pthread lg_bank.cpp -o lg_bank_tsan
+for i in 1 2 3; do timeout 60 ./lg_bank 4 100000; echo "exit=$?"; done
+./lg_bank_tsan 1 1000; ./lg_bank_tsan 4 20000; echo "exit=$?"</pre>
+<pre data-lang="text">lg_bank: 4 threads x 100000 transfers, total 8000 (want 8000)
+exit=0
+lg_bank: 4 threads x 100000 transfers, total 8000 (want 8000)
+exit=0
+lg_bank: 4 threads x 100000 transfers, total 8000 (want 8000)
+exit=0
+lg_bank: 1 threads x 1000 transfers, total 8000 (want 8000)
+lg_bank: 4 threads x 20000 transfers, total 8000 (want 8000)
+exit=0</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：三遍都在时限内结束，总额 8000 没变（钱没有凭空多出或消失），TSan 在 1 个和 4 个线程下都没有报告。</p>
+<p lang="en"><strong>How you know</strong>: All three runs finish in time, the total stays 8000 (no money made or lost), and TSan reports nothing with 1 or 4 threads.</p>
+<pre data-lang="sh">git commit -am "lg_bank: take both account locks with scoped_lock"</pre>
+</details>
+<h3 lang="zh-CN">工单 3 · lg_jobs：任务分发器偶尔崩溃</h3><h3 lang="en">Ticket 3 · lg_jobs: the job dispatcher crashes now and then</h3>
+<div class="note" lang="zh-CN"><strong>工单原文</strong>：「一个分发线程往队列里放任务，一组工作线程取任务。单个工作线程时从来没出过事；工作线程一多，偶尔就段错误。core 文件里崩在 <code>pop()</code>。」</div>
+<div class="note" lang="en"><strong>The ticket</strong>: “One dispatcher thread puts jobs into a queue and a pool of workers takes them. With a single worker it has never failed; with more workers it segfaults now and then. The core file shows the crash in <code>pop()</code>.”</div>
+<pre data-lang="sh">for w in 1 2 4; do ./lg_jobs $w 200000; echo "workers=$w exit=$?"; done</pre>
+<p lang="zh-CN"><strong>修好的样子</strong>：分别用 ASan 和 TSan 编译，<code>./lg_jobs 4 200000</code> 连跑三遍，每遍校验和都等于 <code>20000100000</code>，两种工具都没有报告。</p>
+<p lang="en"><strong>Fixed looks like this</strong>: built once with ASan and once with TSan, <code>./lg_jobs 4 200000</code> passes three times in a row with the checksum <code>20000100000</code> each time and no report from either tool.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：从哪里看起</span><span lang="en">Hint 1: where to start</span></summary>
+<p lang="zh-CN">用 ASan 编译再跑。报告里「在一块 512 字节区域<strong>之前</strong> 8 个字节」这句话说明了读的是哪个下标。</p>
+<p lang="en">Build with ASan and run again. “8 bytes <strong>before</strong> a 512-byte region” in the report tells you which index was read.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：哪个前提被破坏了</span><span lang="en">Hint 2: which assumption broke</span></summary>
+<p lang="zh-CN"><code>slots_[--count_]</code> 读到下标 -1，说明执行到这一行时 <code>count_</code> 是 0。上一行明明检查过 <code>count_ == 0</code>……那么线程是怎么在 <code>count_</code> 为 0 的情况下走到这里的？想一想 <code>notify_all</code> 叫醒了几个线程，以及它们醒来后谁先拿到锁。</p>
+<p lang="en"><code>slots_[--count_]</code> read index -1, so <code>count_</code> was 0 on that line. The line before checks <code>count_ == 0</code>… so how did a thread get here with <code>count_</code> at 0? Think about how many threads <code>notify_all</code> wakes, and which of them gets the lock first.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：往哪个方向修</span><span lang="en">Hint 3: which way to fix it</span></summary>
+<p lang="zh-CN">从 <code>wait</code> 返回只说明「有人叫过你，或者什么也没发生（虚假唤醒）」，不说明条件成立。条件要在循环里重新检查：<code>while (条件不成立) wait(lk);</code>，或者用带谓词的 <code>wait(lk, pred)</code>。</p>
+<p lang="en">Returning from <code>wait</code> only says “someone woke you, or nothing happened (a spurious wake-up)”, not that the condition holds. Re-check the condition in a loop: <code>while (!condition) wait(lk);</code>, or use the predicate form <code>wait(lk, pred)</code>.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">工单 3 的分步详解</span><span lang="en">Step-by-step walkthrough for ticket 3</span></summary>
+<h4 lang="zh-CN">第 1 步 · 复现，并找出触发条件</h4><h4 lang="en">Step 1 · Reproduce, and find what triggers it</h4>
+<p lang="zh-CN"><strong>为什么</strong>：工单说「单个工作线程时从没出过事」。先验证这句话：它把范围一下子缩小到「多个消费者之间」。</p>
+<p lang="en"><strong>Why</strong>: The ticket says “never with a single worker”. Check that first: it narrows the search at once to “between several consumers”.</p>
+<pre data-lang="sh">for w in 1 2 4; do ./lg_jobs $w 200000; echo "workers=$w exit=$?"; done</pre>
+<pre data-lang="text">lg_jobs: 1 workers, 200000 jobs, checksum 20000100000 (want 20000100000)
+workers=1 exit=0
+/bin/bash: line 1: 14723 Segmentation fault      ./lg_jobs $w 200000
+workers=2 exit=139
+/bin/bash: line 1: 14726 Segmentation fault      ./lg_jobs $w 200000
+workers=4 exit=139</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：1 个工作线程通过，2 个就崩。这个 bug 需要至少两个消费者同时在场。</p>
+<p lang="en"><strong>How you know</strong>: One worker passes and two crash. The bug needs at least two consumers present at once.</p>
+<h4 lang="zh-CN">第 2 步 · 用 ASan 让崩溃停在第一次越界的地方</h4><h4 lang="en">Step 2 · Use ASan to stop at the first bad access</h4>
+<p lang="zh-CN"><strong>为什么</strong>：段错误发生的地方可能离第一次越界很远：越界读到的垃圾值被带着走了一段才出事。ASan 在越界的那一刻就停下。</p>
+<p lang="en"><strong>Why</strong>: A segfault may happen far from the first out-of-bounds access: the garbage read travels for a while before something breaks. ASan stops at the moment of the access.</p>
+<pre data-lang="sh">c++ -std=c++20 -O1 -g -fsanitize=address -fno-omit-frame-pointer -pthread lg_jobs.cpp -o lg_jobs_asan
+./lg_jobs_asan 4 200000 &gt; t3.log 2&gt;&amp;1; echo "exit=$?"
+head -n 5 t3.log; grep -n "located\|JobQueue\|SUMMARY" t3.log</pre>
+<pre data-lang="text">exit=1
+=================================================================
+==14736==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x515000000078 at pc 0x55b560c45a94 bp 0x7f625a5fdc40 sp 0x7f625a5fdc30
+READ of size 8 at 0x515000000078 thread T2
+    #0 0x55b560c45a93 in pop /root/range/lg_jobs.cpp:34
+    #1 0x55b560c45a93 in operator() /root/range/lg_jobs.cpp:69
+16:0x515000000078 is located 8 bytes before 512-byte region [0x515000000080,0x515000000280)
+17:allocated by thread T0 here:
+26:    #8 0x55b560c46036 in JobQueue /root/range/lg_jobs.cpp:18
+45:SUMMARY: AddressSanitizer: heap-buffer-overflow /root/range/lg_jobs.cpp:34 in pop</pre>
+<p lang="zh-CN">读法：<code>READ of size 8</code> 在 <code>lg_jobs.cpp:34</code>，也就是 <code>job = slots_[--count_];</code>。被读的地址在一块 512 字节区域<strong>之前 8 个字节</strong>；这块区域是第 18 行构造函数里 <code>slots_(capacity)</code> 分配的：64 个 <code>long</code>，正好 512 字节。之前 8 个字节就是 <code>slots_[-1]</code>，所以 <code>--count_</code> 之前 <code>count_</code> 是 0。（<code>count_</code> 是无符号的 <code>size_t</code>，0 减 1 会变成一个巨大的数，不过在这台 64 位机器上，用它做下标算出来的地址恰好就是 <code>slots_.data() - 1</code>。）</p>
+<p lang="en">How to read it: <code>READ of size 8</code> at <code>lg_jobs.cpp:34</code>, which is <code>job = slots_[--count_];</code>. The address read lies <strong>8 bytes before</strong> a 512-byte region, the one allocated by <code>slots_(capacity)</code> in the constructor on line 18: 64 <code>long</code>s, exactly 512 bytes. Eight bytes before it is <code>slots_[-1]</code>, so <code>count_</code> was 0 before <code>--count_</code>. (<code>count_</code> is an unsigned <code>size_t</code>, and 0 minus 1 wraps to a huge number, but on this 64-bit machine the address that index produces is exactly <code>slots_.data() - 1</code>.)</p>
+<h4 lang="zh-CN">第 3 步 · 推出线程是怎么带着 count_ == 0 走到第 34 行的</h4><h4 lang="en">Step 3 · Work out how a thread reached line 34 with count_ == 0</h4>
+<p lang="zh-CN"><strong>为什么</strong>：ASan 告诉了你「什么」，没告诉你「为什么」。为什么要靠读代码和推演。</p>
+<p lang="en"><strong>Why</strong>: ASan told you what, not why. The why comes from reading the code and reasoning it through.</p>
+<pre data-lang="cpp">    bool pop(long &amp;job)
+    {
+        std::unique_lock&lt;std::mutex&gt; lk(m_);
+        if (count_ == 0 &amp;&amp; !closed_) ready_.wait(lk);     // line 32
+        if (count_ == 0 &amp;&amp; closed_) return false;         // line 33
+        job = slots_[--count_];                           // line 34</pre>
+<p lang="zh-CN">一个能导致崩溃的顺序：</p>
+<p lang="en">One sequence that leads to the crash:</p>
+<ol>
+<li lang="zh-CN">队列空了。工作线程 A 和 B 都在第 32 行的 <code>wait</code> 里睡着。</li>
+<li lang="en">The queue is empty. Workers A and B are both asleep in the <code>wait</code> on line 32.</li>
+<li lang="zh-CN">分发线程 <code>push</code> 一个任务，<code>count_</code> 变成 1，然后 <code>notify_all</code>：A 和 B <strong>都</strong>被叫醒。</li>
+<li lang="en">The dispatcher <code>push</code>es one job, <code>count_</code> becomes 1, then <code>notify_all</code>: A and B are <strong>both</strong> woken.</li>
+<li lang="zh-CN">A 先拿到锁，从 <code>wait</code> 返回，取走任务，<code>count_</code> 回到 0，放锁。</li>
+<li lang="en">A gets the lock first, returns from <code>wait</code>, takes the job, <code>count_</code> goes back to 0, and A releases the lock.</li>
+<li lang="zh-CN">B 接着拿到锁，从 <code>wait</code> 返回。它<strong>不再检查</strong> <code>count_</code>，因为第 32 行是 <code>if</code> 不是 <code>while</code>；第 33 行的条件也不成立（队列还没关），于是 B 走到第 34 行，读 <code>slots_[-1]</code>。</li>
+<li lang="en">B gets the lock next and returns from <code>wait</code>. It does <strong>not check</strong> <code>count_</code> again, because line 32 is an <code>if</code>, not a <code>while</code>; line 33’s condition is false too (the queue is not closed), so B reaches line 34 and reads <code>slots_[-1]</code>.</li>
+</ol>
+<p lang="zh-CN">只有一个工作线程时第 4 步不可能发生，这和第 1 步的观察对得上。即使改用 <code>notify_one</code>，这个 bug 也还在：标准允许「虚假唤醒」，<code>wait</code> 可能在没有人通知时返回。</p>
+<p lang="en">With a single worker, step 4 cannot happen, which matches what step 1 observed. Switching to <code>notify_one</code> would not remove the bug either: the standard allows spurious wake-ups, and <code>wait</code> may return without anyone notifying.</p>
+<h4 lang="zh-CN">第 4 步 · 根因和修法</h4><h4 lang="en">Step 4 · Root cause and fix</h4>
+<p lang="zh-CN">根因一句话：「<code>pop()</code> 把从 <code>wait</code> 返回当成了「队列里有任务」，但被唤醒只说明条件<strong>可能</strong>变了，所以另一个消费者先取走任务、或者虚假唤醒时，它会从空队列里取。」</p>
+<p lang="en">The root cause in one sentence: “<code>pop()</code> treats a return from <code>wait</code> as “there is a job”, but a wake-up only means the condition <strong>may</strong> have changed, so when another consumer took the job first, or on a spurious wake-up, it takes from an empty queue.”</p>
+<pre data-lang="cpp">        // A wake-up is only a hint: another worker may have taken the job,
+        // or the wait may end spuriously. Check the condition again.
+        while (count_ == 0 &amp;&amp; !closed_) ready_.wait(lk);</pre>
+<p lang="zh-CN">等价的写法是 <code>ready_.wait(lk, [&amp;] { return count_ != 0 || closed_; });</code>，带谓词的 <code>wait</code> 内部就是这个循环。</p>
+<p lang="en">An equivalent form is <code>ready_.wait(lk, [&amp;] { return count_ != 0 || closed_; });</code>; the predicate form of <code>wait</code> is exactly this loop inside.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：把 <code>notify_all</code> 改成 <code>notify_one</code> 当作修复。崩溃会变少，但虚假唤醒还会触发同一个 bug，而且你把一个确定的问题变成了一个更难复现的问题。</p>
+<p lang="en"><strong>Common mistake</strong>: Changing <code>notify_all</code> to <code>notify_one</code> and calling it fixed. The crashes become rarer, but a spurious wake-up still triggers the same bug, and you have turned a reliable problem into one that is harder to reproduce.</p>
+<h4 lang="zh-CN">第 5 步 · 验证并提交</h4><h4 lang="en">Step 5 · Verify and commit</h4>
+<pre data-lang="sh">c++ -std=c++20 -O1 -g -fsanitize=address -fno-omit-frame-pointer -pthread lg_jobs.cpp -o lg_jobs_asan
+c++ -std=c++20 -O1 -g -fsanitize=thread -pthread lg_jobs.cpp -o lg_jobs_tsan
+for i in 1 2 3; do ./lg_jobs_asan 4 200000; echo "exit=$?"; done
+./lg_jobs_tsan 4 20000; echo "exit=$?"</pre>
+<pre data-lang="text">lg_jobs: 4 workers, 200000 jobs, checksum 20000100000 (want 20000100000)
+exit=0
+lg_jobs: 4 workers, 200000 jobs, checksum 20000100000 (want 20000100000)
+exit=0
+lg_jobs: 4 workers, 200000 jobs, checksum 20000100000 (want 20000100000)
+exit=0
+lg_jobs: 4 workers, 20000 jobs, checksum 200010000 (want 200010000)
+exit=0</pre>
+<p lang="zh-CN"><strong>怎么确认</strong>：ASan 三遍都通过，校验和正确，说明每个任务恰好被处理了一次；TSan 也没有报告。为什么还要跑 TSan：修复改的是同步逻辑，要确认没有引入新的竞争。</p>
+<p lang="en"><strong>How you know</strong>: Three ASan runs pass with the right checksum, so every job was handled exactly once; TSan reports nothing either. Why TSan as well: the fix changes synchronisation, so confirm it introduced no new race.</p>
+<pre data-lang="sh">git commit -am "lg_jobs: wait in a loop until a job is there"</pre>
+</details>
+<h3 lang="zh-CN">工单 4 · lg_meter：加线程反而更慢</h3><h3 lang="en">Ticket 4 · lg_meter: more threads, slower</h3>
+<div class="note" lang="zh-CN"><strong>工单原文</strong>：「请求计数器是每线程一个，互不加锁，按说应该线性扩展。可是在 4 核机器上，4 个线程的总吞吐量还不到 1 个线程的五分之一。我们怀疑是原子操作太慢。」</div>
+<div class="note" lang="en"><strong>The ticket</strong>: “The request counters are one per thread and share no lock, so they should scale linearly. Yet on a 4-core machine, 4 threads together reach less than a fifth of the throughput of 1. We suspect the atomics are too slow.”</div>
+<pre data-lang="sh">for t in 1 2 4; do ./lg_meter $t; done</pre>
+<p lang="zh-CN"><strong>修好的样子</strong>：在你机器的核数 T 下（最多 8），修好的 <code>lg_meter</code> 吞吐量至少是原样程序在同样 T 下的 3 倍，并且比 1 个线程快。</p>
+<p lang="en"><strong>Fixed looks like this</strong>: at T = your machine’s core count (at most 8), the fixed <code>lg_meter</code> reaches at least 3 times the throughput of the handed-out program at the same T, and beats 1 thread.</p>
+<details class="hint">
+<summary><span lang="zh-CN">提示 1：从哪里看起</span><span lang="en">Hint 1: where to start</span></summary>
+<p lang="zh-CN">先检验工单里的猜测：1 个线程的时候，原子加法慢吗？如果 1 个线程很快，慢就不是原子操作本身造成的，而是线程<strong>之间</strong>的某种相互影响。</p>
+<p lang="en">Test the ticket’s guess first: with 1 thread, is the atomic add slow? If 1 thread is fast, the slowness is not the atomic itself but some interaction <strong>between</strong> threads.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 2：要看什么数字</span><span lang="en">Hint 2: which numbers to look at</span></summary>
+<p lang="zh-CN">每个线程的计数器各占几个字节？它们在内存里相隔多远？一条缓存行多大（Phase 0）？用 <code>nm -C -S lg_meter</code> 看 <code>slots</code> 的大小。</p>
+<p lang="en">How many bytes does each thread’s counter take? How far apart are they in memory? How big is a cache line (Phase 0)? Use <code>nm -C -S lg_meter</code> to see the size of <code>slots</code>.</p>
+</details>
+<details class="hint">
+<summary><span lang="zh-CN">提示 3：往哪个方向修</span><span lang="en">Hint 3: which way to fix it</span></summary>
+<p lang="zh-CN">让每个线程的计数器独占一条缓存行：给 <code>Slot</code> 加 <code>alignas(128)</code>。为什么是 128 不是 64，见 Phase 0 和分步详解第 4 步。</p>
+<p lang="en">Give each thread’s counter a cache line of its own: put <code>alignas(128)</code> on <code>Slot</code>. Why 128 and not 64: see Phase 0 and step 4 of the walkthrough.</p>
+</details>
+<details class="hint" data-walk>
+<summary><span lang="zh-CN">工单 4 的分步详解</span><span lang="en">Step-by-step walkthrough for ticket 4</span></summary>
+<h4 lang="zh-CN">第 1 步 · 测扩展性，先检验工单的猜测</h4><h4 lang="en">Step 1 · Measure the scaling and test the ticket’s guess</h4>
+<p lang="zh-CN"><strong>为什么</strong>：「原子操作太慢」是一个可以直接检验的猜测：看 1 个线程时的速度。</p>
+<p lang="en"><strong>Why</strong>: “The atomics are too slow” is a guess you can test directly: look at the speed with 1 thread.</p>
+<pre data-lang="sh">for t in 1 2 4; do ./lg_meter $t; done</pre>
+<pre data-lang="text">lg_meter:  1 threads  0.224 s    222.9 M incr/s  total 50000000
+lg_meter:  2 threads  2.814 s     35.5 M incr/s  total 100000000
+lg_meter:  4 threads  5.805 s     34.5 M incr/s  total 200000000</pre>
+<p lang="zh-CN">每个线程做 5000 万次加法，所以理想情况下 2 个线程用的时间和 1 个线程一样（0.22 秒），吞吐量翻倍。实际上 1 个线程每秒 2.2 亿次，说明一次不受干扰的原子加法只要大约 4.5 纳秒，<strong>原子操作本身不慢</strong>，工单的猜测不成立。一加第二个线程，时间变成 12 倍多。</p>
+<p lang="en">Each thread does 50 million adds, so ideally 2 threads take the same time as 1 (0.22 seconds) and double the throughput. In fact 1 thread manages 220 million a second, about 4.5 nanoseconds per uncontended atomic add: <strong>the atomic itself is not slow</strong>, and the ticket’s guess does not hold. Add a second thread and the time grows more than twelvefold.</p>
+<p lang="zh-CN"><strong>怎么确认</strong>：「每个线程单独都快，放在一起就慢」是线程之间在争同一样硬件资源的典型样子。没有锁，那争的就是缓存行。</p>
+<p lang="en"><strong>How you know</strong>: “Each thread is fast alone and slow together” is the typical sign of threads competing for one piece of hardware. There is no lock, so what they compete for is a cache line.</p>
+<h4 lang="zh-CN">第 2 步 · 看内存布局</h4><h4 lang="en">Step 2 · Look at the memory layout</h4>
+<p lang="zh-CN"><strong>为什么</strong>：伪共享的证据就是两个线程分别写的数据落在同一条缓存行里。用符号表就能看出来，不用改代码。</p>
+<p lang="en"><strong>Why</strong>: The evidence for false sharing is that data written by different threads sits in the same cache line. The symbol table shows it without changing any code.</p>
+<pre data-lang="sh">nm -C -S lg_meter | grep slots
+getconf LEVEL1_DCACHE_LINESIZE</pre>
+<pre data-lang="text">0000000000004040 0000000000000200 b (anonymous namespace)::slots
+64</pre>
+<p lang="zh-CN">第二列是大小：0x200 = 512 字节，64 个槽，每个槽 8 字节（一个 <code>std::atomic&lt;uint64_t&gt;</code>）。这台机器的缓存行是 64 字节，所以每 8 个线程的计数器挤在同一条缓存行里：线程 0 到 3 全在一条行上。每次 <code>fetch_add</code> 都要把这条行以独占状态拿到自己的核心上，另一个核心正在写同一条行，于是这条行在核心之间来回搬运，每次搬运要几十到上百纳秒。在 Mac 上，缓存行大小用 <code>sysctl hw.cachelinesize</code> 查（M 系列是 128）；本页没有核对 Mac 上 <code>nm</code> 的输出格式，如果它不打印大小，最简单的办法是临时在 <code>main</code> 里打印 <code>sizeof(slots[0])</code>。</p>
+<p lang="en">The second column is the size: 0x200 = 512 bytes, 64 slots of 8 bytes each (one <code>std::atomic&lt;uint64_t&gt;</code>). This machine’s cache line is 64 bytes, so the counters of 8 threads share one line: threads 0 to 3 all sit on a single line. Every <code>fetch_add</code> must bring that line to its own core in exclusive state while another core is writing the same line, so the line bounces between cores, each trip costing tens to a hundred nanoseconds. On the Mac, <code>sysctl hw.cachelinesize</code> gives the cache-line size (128 on the M series); this page did not check the format of <code>nm</code>’s output on the Mac, and if it prints no size, the simplest way is to print <code>sizeof(slots[0])</code> from <code>main</code> for a moment.</p>
+<h4 lang="zh-CN">第 3 步 · 根因</h4><h4 lang="en">Step 3 · Root cause</h4>
+<p lang="zh-CN">根因一句话：「每线程计数器是 8 字节一个、紧挨着排列的数组，几个线程的计数器落在同一条缓存行里，于是逻辑上互不相干的写在硬件上互相争用同一条行（伪共享）。」</p>
+<p lang="en">The root cause in one sentence: “the per-thread counters are an array of adjacent 8-byte slots, so several threads’ counters share one cache line, and writes that are logically independent compete for that line in hardware (false sharing).”</p>
+<h4 lang="zh-CN">第 4 步 · 修复：每个槽一条缓存行</h4><h4 lang="en">Step 4 · Fix: one cache line per slot</h4>
+<pre data-lang="cpp">// One slot per cache line: 128 bytes covers the 128-byte lines of Apple
+// Silicon and the pairs of 64-byte lines that x86 prefetchers fetch together.
+struct alignas(128) Slot {
+    std::atomic&lt;uint64_t&gt; requests{0};
+};</pre>
+<p lang="zh-CN">为什么是 128：Apple Silicon 的缓存行是 128 字节；x86 的是 64 字节，但 Intel 的「相邻行预取器」会成对地取两条行，只隔开 64 字节仍可能互相干扰。C++17 有 <code>std::hardware_destructive_interference_size</code>，但它在不同编译器上的值不同，GCC 还会对把它用在接口里给出警告，所以写一个明确的 128 更可预测。代价是 64 个槽占 8 KB 而不是 512 字节，对计数器来说无所谓。</p>
+<p lang="en">Why 128: Apple Silicon’s cache line is 128 bytes; x86’s is 64, but Intel’s adjacent-line prefetcher fetches lines in pairs, so 64 bytes apart can still interfere. C++17 has <code>std::hardware_destructive_interference_size</code>, but its value differs between compilers and GCC warns when it appears in an interface, so an explicit 128 is more predictable. The cost is 8 KB for 64 slots instead of 512 bytes, which does not matter for counters.</p>
+<p lang="zh-CN"><strong>常见错误</strong>：只给数组整体加 <code>alignas</code>。那只是让第一个槽对齐，槽和槽之间还是 8 字节。对齐要加在<strong>元素类型</strong>上，这样 <code>sizeof(Slot)</code> 才会变成 128。</p>
+<p lang="en"><strong>Common mistake</strong>: Putting <code>alignas</code> on the array as a whole. That aligns only the first slot; the slots are still 8 bytes apart. The alignment goes on the <strong>element type</strong>, so that <code>sizeof(Slot)</code> becomes 128.</p>
+<h4 lang="zh-CN">第 5 步 · 验证：同样的测量，前后对比</h4><h4 lang="en">Step 5 · Verify: the same measurement, before and after</h4>
+<pre data-lang="sh">c++ -std=c++20 -O2 -g -pthread lg_meter.cpp -o lg_meter
+nm -C -S lg_meter | grep slots
+for t in 1 2 4; do ./lg_meter $t; done</pre>
+<pre data-lang="text">0000000000004100 0000000000002000 b (anonymous namespace)::slots
+lg_meter:  1 threads  0.228 s    219.6 M incr/s  total 50000000
+lg_meter:  2 threads  0.233 s    428.5 M incr/s  total 100000000
+lg_meter:  4 threads  0.232 s    860.3 M incr/s  total 200000000</pre>
+<p lang="zh-CN">数组变成 0x2000 = 8192 字节，每槽 128 字节。2 个和 4 个线程的用时都和 1 个线程一样（约 0.23 秒），吞吐量随线程数线性增长：4 个线程从 34.5 涨到 860，是原来的 25 倍。</p>
+<p lang="en">The array is now 0x2000 = 8192 bytes, 128 per slot. With 2 and 4 threads the time equals that of 1 thread (about 0.23 seconds) and throughput grows linearly with the thread count: at 4 threads it goes from 34.5 to 860, 25 times as much.</p>
+<p lang="zh-CN"><strong>怎么确认</strong>：不同机器上的倍数差别很大，这是正常的。在 2026-12-07 的 GitHub 运行里，x86 机器 4 个线程从 50.1 到 353.7（那台机器的 4 个 vCPU 是 2 个物理核的超线程，两个线程共用一个核的执行单元，所以到不了 4 倍）；arm64 机器从 146.8 到 950.1（Mac 虚拟机上的计时波动太大，这里不引用，只用来确认修复前后的方向一致）。验收标准因此不要求「完美线性」，只要求比原样程序快 3 倍以上并且比 1 个线程快。</p>
+<p lang="en"><strong>How you know</strong>: The factor varies a lot between machines, and that is normal. In the GitHub runs of 2026-12-07, at 4 threads the x86 machine went from 50.1 to 353.7 (its 4 vCPUs are 2 physical cores with SMT; two threads share one core’s execution units, so it cannot reach 4 times); the arm64 machine from 146.8 to 950.1 (timings on the virtual Macs are too noisy to quote; they only confirm that the fix moves the figure the same way). That is why the acceptance criterion asks not for perfect scaling but for at least 3 times the handed-out rate and more than 1 thread.</p>
+<pre data-lang="sh">git commit -am "lg_meter: give each counter its own cache line"</pre>
+</details>
+
+  <h2 id="writeup" lang="zh-CN">怎么写</h2><h2 id="writeup-en" lang="en">Writing it up</h2>
+<p lang="zh-CN">每张工单一份事后分析，一页以内，和修复提交放在同一个仓库里（比如 <code>postmortems/lg_config.md</code>）。按这个模板写：</p>
+<p lang="en">One post-mortem per ticket, a page at most, in the same repository as the fix commits (for example <code>postmortems/lg_config.md</code>). Use this template:</p>
+<pre data-lang="text" data-file="postmortem-template.md"># Post-mortem: &lt;program&gt;: &lt;one-line summary of the bug&gt;
+
+Ticket:   &lt;what the user reported, in their words&gt;
+Fix:      &lt;commit hash&gt; &lt;subject line&gt;
+Machine:  &lt;CPU, cores, OS, compiler and version&gt;
+
+## Symptom
+What could be observed from outside, and how often.
+
+## Reproduction
+The exact commands. How long until it shows. What "reproduced" looks like.
+If the plain build would not reproduce it, say so and say why.
+
+## Investigation
+Which tool, and why that one. What I ruled out first.
+The decisive lines of the tool output (quoted), and what each told me.
+
+## Root cause
+One sentence: which code breaks which rule.
+Then the sequence of events that leads from that code to the symptom.
+
+## Fix
+What the commit changes and why this restores the rule.
+What I considered and rejected, and why.
+
+## Verification
+The same command, three runs, tool output. Quote it.
+For a performance bug: a table before and after, with the machine.
+
+## How it got in, and how to catch it earlier
+Which review question, test or CI job would have caught this before a user did.</pre>
+<p lang="zh-CN">「Investigation」一节不要省略走错的路。「我先按工单说的去查原子操作的开销，1 个线程的数字说明它不慢，才转去看内存布局」这样的句子，正是读者和面试官最想看到的：它说明你会用证据否定自己的猜测。</p>
+<p lang="en">Do not leave the wrong turns out of the “Investigation” section. A sentence like “I first followed the ticket and looked at the cost of atomics; the 1-thread figure showed they were not slow, so I turned to the memory layout” is exactly what a reader, or an interviewer, wants to see: it shows you use evidence to overturn your own guesses.</p>
+<p lang="zh-CN">最后一节最有价值。四个 bug 里，工单 1 和 3 用 TSan 和 ASan 跑一遍测试就能抓到，所以答案是「在 CI 里加 sanitizer 任务」；工单 2 需要锁顺序检查或者「多把锁必须一次拿」的代码评审规则；工单 4 需要一个会在多线程下测吞吐量的基准测试。写清楚这些，你的事后分析就从「我修了一个 bug」变成了「我让这类 bug 不再发生」。</p>
+<p lang="en">The last section is the most valuable. Of the four bugs, tickets 1 and 3 are caught by one test run under TSan and ASan, so the answer is “add sanitizer jobs to CI”; ticket 2 needs lock-order checking or a review rule that several locks are taken together; ticket 4 needs a benchmark that measures throughput under several threads. Write that down, and your post-mortem turns from “I fixed a bug” into “I stopped this kind of bug from happening”.</p>
+
+  <h2 id="quiz" lang="zh-CN">自测</h2><h2 id="quiz-en" lang="en">Self-check</h2>
+<form class="quiz" data-quiz="par/practical-1">
+  <div class="q" data-answer="b">
+    <p lang="zh-CN">1. 普通编译的 <code>lg_config</code> 在 x86 上跑了 200 轮，0 个错误。这说明什么？</p><p lang="en">1. The plain build of <code>lg_config</code> ran 200 rounds on x86 with 0 errors. What does that show?</p>
+    <label><input type="radio" name="q1" value="a"> <span lang="zh-CN">没有 bug，TSan 的报告是误报</span><span lang="en">There is no bug; the TSan report is a false positive</span></label>
+    <label><input type="radio" name="q1" value="b"> <span lang="zh-CN">说明不了什么：x86 不会把两次写对调，把这个竞争藏住了，换一台 arm64 机器或换一个编译器就可能出错</span><span lang="en">Nothing: x86 does not reorder two stores, which hides this race; another arm64 machine or another compiler may fail</span></label>
+    <label><input type="radio" name="q1" value="c"> <span lang="zh-CN">说明 <code>volatile</code> 就足够修好它</span><span lang="en">That <code>volatile</code> would be enough to fix it</span></label>
+    <div class="why" hidden><span lang="zh-CN">数据竞争在 C++ 里是未定义行为，不管某一台机器上看起来是否正常。x86 的强内存模型掩盖了它；TSan 根据 happens-before 判断，不依赖运气，所以它的报告是真的。</span><span lang="en">A data race is undefined behaviour in C++, whether or not it looks fine on one machine. x86’s strong memory model hides it; TSan judges by happens-before, not by luck, so its report is real.</span></div>
+  </div>
+  <div class="q" data-answer="c">
+    <p lang="zh-CN">2. 一个进程卡住了，<code>top</code> 显示它的 CPU 占用是 100%。最可能是什么？</p><p lang="en">2. A process hangs, and <code>top</code> shows it at 100% CPU. What is it most likely to be?</p>
+    <label><input type="radio" name="q2" value="a"> <span lang="zh-CN">两个线程互相等对方的互斥锁</span><span lang="en">Two threads each waiting for the other’s mutex</span></label>
+    <label><input type="radio" name="q2" value="b"> <span lang="zh-CN">一个工作线程在 <code>condition_variable::wait</code> 里等一个永远不来的通知</span><span lang="en">A worker waiting in <code>condition_variable::wait</code> for a notification that never comes</span></label>
+    <label><input type="radio" name="q2" value="c"> <span lang="zh-CN">某个线程在空转：自旋锁、忙等或死循环</span><span lang="en">Some thread spinning: a spinlock, busy waiting or an endless loop</span></label>
+    <div class="why" hidden><span lang="zh-CN">等互斥锁和等条件变量的线程都在内核里睡觉，CPU 是 0。CPU 100% 说明有线程在不停地执行指令，要找的是空转的那一个。</span><span lang="en">Threads waiting for a mutex or a condition variable sleep in the kernel, at 0% CPU. 100% CPU means some thread keeps executing instructions, and the one to find is the one spinning.</span></div>
+  </div>
+  <div class="q" data-answer="a">
+    <p lang="zh-CN">3. 用 TSan 查 <code>lg_bank</code> 的死锁时，为什么用 1 个线程而不是 4 个？</p><p lang="en">3. When looking for <code>lg_bank</code>’s deadlock with TSan, why use 1 thread rather than 4?</p>
+    <label><input type="radio" name="q3" value="a"> <span lang="zh-CN">4 个线程时程序会在 TSan 报告之前真的死锁；1 个线程不会死锁，但已经足以让锁顺序图里出现环</span><span lang="en">With 4 threads the program really deadlocks before TSan reports; 1 thread cannot deadlock, yet is enough to put the cycle into the lock-order graph</span></label>
+    <label><input type="radio" name="q3" value="b"> <span lang="zh-CN">TSan 只支持单线程程序</span><span lang="en">TSan supports single-threaded programs only</span></label>
+    <label><input type="radio" name="q3" value="c"> <span lang="zh-CN">1 个线程跑得更快，可以多跑几轮</span><span lang="en">1 thread runs faster, so more rounds fit</span></label>
+    <div class="why" hidden><span lang="zh-CN">TSan 的死锁检测看的是加锁顺序，不需要死锁真的发生。同一个线程先后以相反的顺序拿两把锁，就足以构成证明。</span><span lang="en">TSan’s deadlock detector looks at lock order and does not need the deadlock to happen. One thread taking two locks in opposite orders at different times is proof enough.</span></div>
+  </div>
+  <div class="q" data-answer="b">
+    <p lang="zh-CN">4. 把 <code>alignas(128)</code> 加在 <code>Slot slots[64]</code> 这个数组声明上（而不是加在 <code>struct Slot</code> 上），伪共享会消失吗？</p><p lang="en">4. If <code>alignas(128)</code> goes on the array declaration <code>Slot slots[64]</code> (not on <code>struct Slot</code>), does the false sharing go away?</p>
+    <label><input type="radio" name="q4" value="a"> <span lang="zh-CN">会，整个数组都对齐到 128 了</span><span lang="en">Yes, the whole array is aligned to 128</span></label>
+    <label><input type="radio" name="q4" value="b"> <span lang="zh-CN">不会，只有第一个元素对齐了，元素之间仍然相隔 8 字节</span><span lang="en">No, only the first element is aligned; the elements are still 8 bytes apart</span></label>
+    <label><input type="radio" name="q4" value="c"> <span lang="zh-CN">会，但只在 Apple Silicon 上</span><span lang="en">Yes, but only on Apple Silicon</span></label>
+    <div class="why" hidden><span lang="zh-CN">对齐要改变的是元素之间的距离，也就是 <code>sizeof(Slot)</code>。只有把 <code>alignas</code> 加在元素类型上，每个元素才会被填充到 128 字节。</span><span lang="en">What has to change is the distance between elements, that is <code>sizeof(Slot)</code>. Only <code>alignas</code> on the element type pads every element to 128 bytes.</span></div>
+  </div>
+  <button type="submit"><span lang="zh-CN">检查答案</span><span lang="en">Check answers</span></button>
+  <div class="result"></div>
+</form>
+
+  <h2 id="resources" lang="zh-CN">资料</h2><h2 id="resources-en" lang="en">Resources</h2>
+<p lang="zh-CN">全部可以免费阅读（下列网页于 2026-12-07 核对可以打开）。</p>
+<p lang="en">All free to read (the pages below were checked to load on 2026-12-07).</p>
+  <ul class="res">
+    <li><a href="https://clang.llvm.org/docs/ThreadSanitizer.html">Clang · ThreadSanitizer</a> <span class="lvl" lang="zh-CN">必读，TSan 是什么、开销、怎样编译（背景 2，工单 1、2）</span><span class="lvl" lang="en">Required: what TSan is, its cost, how to build with it (concept 2, tickets 1 and 2)</span></li>
+    <li><a href="https://clang.llvm.org/docs/AddressSanitizer.html">Clang · AddressSanitizer</a> <span class="lvl" lang="zh-CN">必读，ASan 能发现的错误种类和报告格式（背景 2，工单 3）</span><span class="lvl" lang="en">Required: the kinds of error ASan finds and its report format (concept 2, ticket 3)</span></li>
+    <li><a href="https://github.com/google/sanitizers/wiki/ThreadSanitizerFlags">google/sanitizers · ThreadSanitizerFlags</a> <span class="lvl" lang="zh-CN">查手册，<code>TSAN_OPTIONS</code> 的常用运行时选项（工单 1、2）</span><span class="lvl" lang="en">Reference: the common <code>TSAN_OPTIONS</code> run-time flags (tickets 1 and 2)</span></li>
+    <li><a href="https://en.cppreference.com/w/cpp/thread/scoped_lock">cppreference · std::scoped_lock</a> <span class="lvl" lang="zh-CN">查手册，一次拿多把锁并避免死锁（工单 2）</span><span class="lvl" lang="en">Reference: taking several locks at once without deadlock (ticket 2)</span></li>
+    <li><a href="https://en.cppreference.com/w/cpp/thread/condition_variable/wait">cppreference · condition_variable::wait</a> <span class="lvl" lang="zh-CN">必读，虚假唤醒和带谓词的 <code>wait</code>（工单 3）</span><span class="lvl" lang="en">Required: spurious wake-ups and the predicate form of <code>wait</code> (ticket 3)</span></li>
+    <li><a href="https://en.cppreference.com/w/cpp/thread/hardware_destructive_interference_size">cppreference · hardware_destructive_interference_size</a> <span class="lvl" lang="zh-CN">查手册，标准库给出的「避免伪共享的距离」（工单 4）</span><span class="lvl" lang="en">Reference: the standard library’s “distance that avoids false sharing” (ticket 4)</span></li>
+    <li><a href="https://sourceware.org/gdb/current/onlinedocs/gdb.html/Threads.html">GDB manual · Debugging Programs with Multiple Threads</a> <span class="lvl" lang="zh-CN">查手册，<code>info threads</code>、<code>thread apply</code>（工单 2）</span><span class="lvl" lang="en">Reference: <code>info threads</code> and <code>thread apply</code> (ticket 2)</span></li>
+    <li><a href="https://mirrors.edge.kernel.org/pub/linux/kernel/people/paulmck/perfbook/perfbook.html">Paul E. McKenney · Is Parallel Programming Hard…?</a> <span class="lvl" lang="zh-CN">进阶，第 3 章讲硬件和缓存一致性的代价，第 7 章讲锁和死锁（工单 2、4）</span><span class="lvl" lang="en">Advanced: chapter 3 on hardware and the cost of cache coherence, chapter 7 on locking and deadlock (tickets 2 and 4)</span></li>
+    <li><a href="https://github.com/Second-Me-Garden/Learning-Garden/tree/main/topics/parallel-programming/practical-1-concurrency-bug-range/lab">lab/ · scripts/parallel-labs/bug-range.sh</a> <span class="lvl" lang="zh-CN">实战，本页的程序、参考修复，以及自动验证每张工单的脚本</span><span class="lvl" lang="en">Practical: this page’s programs, the reference fixes, and the script that checks every ticket automatically</span></li>
+  </ul>
+
+  <nav class="pn">
+    <a href="../phase-7-measurement-and-capstone/index.html"><span lang="zh-CN">← Phase 7 · 性能测量与作品项目</span><span lang="en">← Phase 7 · Measurement &amp; Capstone</span></a>
+    <a href="../index.html"><span lang="zh-CN">回到 Parallel Programming 总览（实战 2 筹备中）→</span><span lang="en">Back to the Parallel Programming overview (Practical 2 is planned) →</span></a>
+  </nav>
+</div>
+<script src="../../../assets/diagram.js"></script>
+<script src="../../../assets/quiz.js"></script>
+<script src="../../../assets/rail.js" defer></script>
+<script src="../../../assets/code.js" defer></script>
+</body>
+</html>
