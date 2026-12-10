@@ -31,11 +31,6 @@
   }
   function pair(zh, en) { return [el('span', { lang: 'zh-CN', text: zh }), el('span', { lang: 'en', text: en })]; }
   function fmt(x, d) { return Number(x).toFixed(d); }
-  function sci(x, d) {
-    if (x === 0) return '0';
-    var e = Math.floor(Math.log10(Math.abs(x))), m = x / Math.pow(10, e);
-    return m.toFixed(d) + ' × 10^' + e;
-  }
 
   /* Approximate sRGB colour of a wavelength in nm (a common piecewise fit after Dan Bruton).
    * Outside 380–750 nm returns null: the light is invisible (UV or IR). */
@@ -54,14 +49,18 @@
   }
   function waveColour(nm) { return waveRGB(nm) || css('--ink-3'); }
 
-  /* A canvas that fills its container's width at a fixed aspect, sharp on HiDPI screens. */
-  function makeCanvas(box, aspect, minH) {
+  /* A canvas that fills its container's width at a fixed aspect, sharp on HiDPI screens.
+   * Below PHONE px of width a sim may ask for a taller canvas and stack its two halves. */
+  var PHONE = 520;
+  function makeCanvas(box, aspect, minH, phoneH) {
     var cv = el('canvas', { role: 'img' });
     box.appendChild(cv);
     var ctx = cv.getContext('2d');
     var size = { w: 0, h: 0 };
     function fit() {
-      var w = Math.max(280, box.clientWidth), h = Math.max(minH || 220, Math.round(w * aspect));
+      var cs = getComputedStyle(box);            // clientWidth includes the box's padding; the canvas fills the content box
+      var w = Math.max(280, box.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0));
+      var h = (phoneH && w < PHONE) ? phoneH : Math.max(minH || 220, Math.round(w * aspect));   // a stacked phone layout needs its own height
       var dpr = window.devicePixelRatio || 1;
       cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
       cv.style.width = w + 'px'; cv.style.height = h + 'px';
@@ -83,9 +82,33 @@
   function select(row, zh, en, options, value) {
     var id = 'qs' + Math.random().toString(36).slice(2, 8);
     var s = el('select', { id: id });
-    options.forEach(function (o) { var opt = el('option', { value: o.value, text: o.label }); if (o.value === value) opt.selected = true; s.appendChild(opt); });
+    var opts = options.map(function (o) { var opt = el('option', { value: o.value }); if (o.value === value) opt.selected = true; s.appendChild(opt); return opt; });
+    // an option cannot hold the page's paired lang spans, so its text follows the page language
+    function relabel() { options.forEach(function (o, i) { opts[i].textContent = o.label || tr(o.zh, o.en); }); }
+    relabel(); document.addEventListener('lg-lang', relabel);
     row.appendChild(el('div', { class: 'qsim-ctl' }, [el('label', { for: id }, pair(zh, en)), s]));
     return s;
+  }
+  function checkbox(row, zh, en, checked) {
+    var c = el('input', { type: 'checkbox' }); c.checked = !!checked;
+    row.appendChild(el('div', { class: 'qsim-ctl' }, [el('label', {}, [c].concat(pair(zh, en)))]));
+    return c;
+  }
+  function button(row, zh, en) {
+    var b = el('button', { type: 'button', class: 'qsim-btn' }, pair(zh, en));
+    row.appendChild(el('div', { class: 'qsim-ctl' }, [b]));
+    return b;
+  }
+  /* 10 to an integer power, with a real superscript: pow10(-10) → "10⁻¹⁰". */
+  function pow10(n) {
+    var S = { '-': '⁻', '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴', '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹' };
+    return '10' + String(n).split('').map(function (ch) { return S[ch]; }).join('');
+  }
+  function sci10(x, d) {
+    if (x === 0) return '0';
+    var e = Math.floor(Math.log10(Math.abs(x))), m = x / Math.pow(10, e);
+    if (Number(m.toFixed(d)) >= 10) { m /= 10; e += 1; }
+    return e === 0 ? m.toFixed(d) : m.toFixed(d) + ' × ' + pow10(e);
   }
   function readout(box) { var r = el('div', { class: 'qsim-read', 'aria-live': 'polite' }); box.appendChild(r); return r; }
   function setRead(r, rows) {
@@ -119,6 +142,16 @@
   function axes(ctx, x0, y0, x1, y1) {
     ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(x0, y1); ctx.lineTo(x0, y0); ctx.lineTo(x1, y0); ctx.stroke();
+  }
+  /* Canvas text that stays inside a canvas w px wide: x and the current textAlign say where it would like to
+   * be, and it moves sideways just enough to fit. With patch = true it sits on a patch of the background,
+   * so that a curve running behind it does not make it unreadable. */
+  function put(ctx, s, x, y, w, patch) {
+    var tw = ctx.measureText(s).width, al = ctx.textAlign;
+    var x0 = al === 'right' ? x - tw : al === 'center' ? x - tw / 2 : x;
+    x0 = Math.max(3, Math.min(x0, w - 3 - tw));
+    if (patch) { var ink = ctx.fillStyle; ctx.fillStyle = css('--surface'); ctx.fillRect(x0 - 2, y - 10, tw + 4, 13); ctx.fillStyle = ink; }
+    ctx.textAlign = 'left'; ctx.fillText(s, x0, y); ctx.textAlign = al;
   }
   function font(ctx, px, mono) { ctx.font = px + 'px ' + (mono ? 'ui-monospace, SFMono-Regular, Menlo, monospace' : 'system-ui, -apple-system, "PingFang SC", "Noto Sans SC", sans-serif'); }
 
@@ -154,7 +187,8 @@
       axes(ctx, pl, h - pb, w - pr, pt);
       font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
       for (var g = 500; g <= 3000; g += 500) { var gx = X(g * 1e-9); ctx.fillText(String(g), gx, h - pb + 26); ctx.fillRect(gx, h - pb, 1, 4); }
-      ctx.fillText(tr('波长 λ（nm）　彩色条 = 可见光 380–750 nm', 'Wavelength λ (nm)   colour strip = visible light 380–750 nm'), (pl + w - pr) / 2, h - 8);
+      put(ctx, w < PHONE ? tr('波长 λ（nm）　彩色条 = 可见光', 'Wavelength λ (nm) · colour strip = visible')
+                         : tr('波长 λ（nm）　彩色条 = 可见光 380–750 nm', 'Wavelength λ (nm)   colour strip = visible light 380–750 nm'), (pl + w - pr) / 2, h - 8, w);
       ctx.save(); ctx.translate(14, (pt + h - pb) / 2); ctx.rotate(-Math.PI / 2);
       ctx.fillText(tr('光谱辐亮度（相对值）', 'Spectral radiance (relative)'), 0, 0); ctx.restore();
       // Rayleigh–Jeans
@@ -179,15 +213,16 @@
       ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1; ctx.setLineDash([2, 3]);
       ctx.beginPath(); ctx.moveTo(mx, Y(planck(peak, t))); ctx.lineTo(mx, h - pb); ctx.stroke(); ctx.setLineDash([]);
       font(ctx, 12); ctx.textAlign = mx > w * 0.7 ? 'right' : 'left'; ctx.fillStyle = css('--qu');
-      ctx.fillText('Planck  λmax = ' + fmt(peak * 1e9, 0) + ' nm', mx + (mx > w * 0.7 ? -6 : 6), Y(planck(peak, t)) - 6);
+      put(ctx, 'Planck  λmax = ' + fmt(peak * 1e9, 0) + ' nm', mx + (mx > w * 0.7 ? -6 : 6), Y(planck(peak, t)) - 6, w, true);
       if (rj.checked) {
         ctx.textAlign = 'left'; ctx.fillStyle = css('--ink-2');
-        ctx.fillText(tr('经典预言：波长越短越亮，→ ∞（紫外灾难）', 'Classical: brighter and brighter at short λ, → ∞ (ultraviolet catastrophe)'), pl + 8, pt + 12);
+        put(ctx, w < PHONE ? tr('经典预言（虚线）：波长越短越亮，→ ∞', 'Classical (dashed): → ∞ at short λ')
+                           : tr('经典预言：波长越短越亮，→ ∞（紫外灾难）', 'Classical: brighter and brighter at short λ, → ∞ (ultraviolet catastrophe)'), pl + 8, pt + 12, w, true);
       }
       cv.cv.setAttribute('aria-label', tr('黑体辐射光谱，温度 ', 'Black-body spectrum at ') + t + ' K');
       setRead(out, [
         tr('峰值波长 λmax = b / T = ', 'Peak wavelength λmax = b / T = ') + fmt(peak * 1e9, 0) + ' nm',
-        tr('每平方米总辐射功率 σT⁴ = ', 'Total power per square metre σT⁴ = ') + sci(SIGMA * Math.pow(t, 4), 2) + ' W/m²',
+        tr('每平方米总辐射功率 σT⁴ = ', 'Total power per square metre σT⁴ = ') + sci10(SIGMA * Math.pow(t, 4), 2) + ' W/m²',
         tr('峰值处一个光子的能量 hc/λ = ', 'Energy of one photon at the peak hc/λ = ') + fmt(HC_EV_NM / (peak * 1e9), 2) + ' eV'
       ]);
     }
@@ -208,7 +243,7 @@
   ];
 
   function photoelectric(box) {
-    var cv = makeCanvas(box, 0.38, 260), ctx = cv.ctx;
+    var cv = makeCanvas(box, 0.38, 260, 470), ctx = cv.ctx;
     var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
     var metal = select(row, '金属', 'Metal', METALS.map(function (m) { return { value: m.value, label: m.value + ' · φ = ' + m.phi + ' eV' }; }), 'Na');
     var lam = slider(row, '光的波长 λ（nm）', 'Wavelength λ (nm)', 150, 700, 5, 450);
@@ -219,10 +254,13 @@
     function phi() { var m = METALS.filter(function (x) { return x.value === metal.value; })[0]; return m.phi; }
     function state() { var E = HC_EV_NM / lam.v, K = E - phi(); return { E: E, K: K, emits: K > 0 }; }
 
+    // the scene (lamp, plate, collector) takes the left 55 %; on a phone it takes the top 240 px and the graph goes below
+    function geom() { var w = cv.size.w, phone = w < PHONE, sceneW = phone ? w : w * 0.55; return { phone: phone, sceneW: sceneW, sh: phone ? 240 : cv.size.h, plateX: sceneW * 0.62 }; }
+
     function tick(dt) {
-      var s = state(), w = cv.size.w, sceneW = w * 0.55, plateX = sceneW * 0.62;
+      var s = state(), g = geom(), sceneW = g.sceneW, plateX = g.plateX;
       acc += dt * inten.v * 0.4;
-      while (acc >= 1) { acc -= 1; photons.push({ x: 30, y: 40 + Math.random() * (cv.size.h - 110), t: 0 }); }
+      while (acc >= 1) { acc -= 1; photons.push({ x: 30, y: 40 + Math.random() * (g.sh - 110), t: 0 }); }
       photons.forEach(function (p) { p.x += dt * 260; });
       photons = photons.filter(function (p) {
         if (p.x < plateX) return true;
@@ -237,19 +275,19 @@
       var w = cv.size.w, h = cv.size.h, s = state(), col = waveColour(lam.v);
       lam.out.textContent = lam.v + ' nm'; inten.out.textContent = inten.v + ' %';
       ctx.clearRect(0, 0, w, h);
-      var sceneW = w * 0.55, plateX = sceneW * 0.62;
+      var G = geom(), sceneW = G.sceneW, plateX = G.plateX, sh = G.sh;
       // lamp and beam
       ctx.fillStyle = col; ctx.globalAlpha = 0.12 + 0.25 * inten.v / 100;
-      ctx.beginPath(); ctx.moveTo(26, 30); ctx.lineTo(plateX, 30); ctx.lineTo(plateX, h - 60); ctx.lineTo(26, h - 60); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(26, 30); ctx.lineTo(plateX, 30); ctx.lineTo(plateX, sh - 60); ctx.lineTo(26, sh - 60); ctx.fill();
       ctx.globalAlpha = 1;
-      ctx.fillStyle = css('--ink-3'); ctx.fillRect(10, 30, 16, h - 90);
+      ctx.fillStyle = css('--ink-3'); ctx.fillRect(10, 30, 16, sh - 90);
       // plate and collector
-      ctx.fillStyle = css('--ink-2'); ctx.fillRect(plateX, 24, 10, h - 78);
-      ctx.fillStyle = css('--ink-3'); ctx.fillRect(sceneW - 10, 24, 6, h - 78);
+      ctx.fillStyle = css('--ink-2'); ctx.fillRect(plateX, 24, 10, sh - 78);
+      ctx.fillStyle = css('--ink-3'); ctx.fillRect(sceneW - 10, 24, 6, sh - 78);
       font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
-      ctx.fillText(tr('光源', 'lamp'), 18, h - 40);
-      ctx.fillText(tr('金属板', 'metal plate') + ' ' + metal.value, plateX + 5, h - 40);
-      ctx.fillText(tr('收集极', 'collector'), sceneW - 7, h - 40);
+      put(ctx, tr('光源', 'lamp'), 18, sh - 40, w);
+      put(ctx, tr('金属板', 'metal plate') + ' ' + metal.value, plateX + 5, sh - 40, w);
+      ctx.textAlign = 'right'; put(ctx, tr('收集极', 'collector'), sceneW - 2, sh - 40, w);
       // photons (dots in the light colour) and electrons
       photons.forEach(function (p) { ctx.fillStyle = col; ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, 7); ctx.fill(); });
       electrons.forEach(function (e) { ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(e.x, e.y, 3.5, 0, 7); ctx.fill(); });
@@ -258,17 +296,19 @@
         ctx.fillText(s.emits ? tr('有电子射出', 'electrons are emitted') : tr('没有电子射出', 'no electrons are emitted'), plateX + 16, 44);
       }
       ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; font(ctx, 11);
-      ctx.fillText(tr('点 = 光子（颜色 = 光的颜色，灰 = 紫外看不见）', 'dots = photons (colour of the light; grey = invisible UV)'), 10, 16);
-      ctx.fillStyle = css('--qu'); ctx.fillText(tr('青色点 = 射出的电子，越快 = 动能越大', 'teal dots = emitted electrons; faster = more kinetic energy'), 10, h - 14);
-      // K_max vs f graph
-      var gx0 = sceneW + 46, gx1 = w - 12, gy0 = h - 46, gy1 = 22;
+      put(ctx, tr('点 = 光子（颜色 = 光的颜色，灰 = 紫外看不见）', 'dots = photons (colour of the light; grey = invisible UV)'), 10, 16, w);
+      ctx.fillStyle = css('--qu');
+      put(ctx, G.phone ? tr('青色点 = 射出的电子，越快 = 动能越大', 'teal dots = emitted electrons (faster = more energy)')
+                       : tr('青色点 = 射出的电子，越快 = 动能越大', 'teal dots = emitted electrons; faster = more kinetic energy'), 10, sh - 14, w);
+      // K_max vs f graph: to the right of the scene, or under it on a phone
+      var gx0 = (G.phone ? 0 : sceneW) + 46, gx1 = w - 12, gy0 = h - 46, gy1 = G.phone ? sh + 24 : 22;
       var F0 = 0, F1 = 2.0e15, K1 = 6;
       var GX = function (f) { return gx0 + (f - F0) / (F1 - F0) * (gx1 - gx0); };
       var GY = function (k) { return gy0 - k / K1 * (gy0 - gy1); };
       axes(ctx, gx0, gy0, gx1, gy1);
       font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
       for (var f = 0.5e15; f <= 2.0e15; f += 0.5e15) ctx.fillText(fmt(f / 1e15, 1), GX(f), gy0 + 14);
-      ctx.fillText(tr('频率 f（10^15 Hz）', 'Frequency f (10^15 Hz)'), (gx0 + gx1) / 2, gy0 + 30);
+      ctx.fillText(tr('频率 f（10¹⁵ Hz）', 'Frequency f (10¹⁵ Hz)'), (gx0 + gx1) / 2, gy0 + 30);
       ctx.textAlign = 'right'; for (var k = 0; k <= 6; k += 2) ctx.fillText(String(k), gx0 - 6, GY(k) + 4);
       ctx.save(); ctx.translate(gx0 - 30, (gy0 + gy1) / 2); ctx.rotate(-Math.PI / 2); ctx.textAlign = 'center';
       ctx.fillText(tr('K_max（eV）', 'K_max (eV)'), 0, 0); ctx.restore();
@@ -280,8 +320,11 @@
       ctx.fillStyle = s.emits ? css('--qu') : css('--ink-3');
       ctx.beginPath(); ctx.arc(GX(fNow), GY(Math.max(0, s.K)), 5, 0, 7); ctx.fill();
       ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
-      ctx.fillText('f₀ = ' + fmt(f0 / 1e15, 2) + ' × 10^15 Hz', GX(f0) + 6, GY(0) - 22);
-      ctx.fillText(tr('斜率 = h，各金属都一样', 'slope = h, the same for every metal'), gx0 + 8, gy1 + 10);
+      // the threshold label sits under the rising line, to its right; when there is no room there, to its left
+      var f0s = 'f₀ = ' + fmt(f0 / 1e15, 2) + ' × 10¹⁵ Hz';
+      if (GX(f0) + 22 + ctx.measureText(f0s).width > w - 3) { ctx.textAlign = 'right'; put(ctx, f0s, GX(f0) - 8, GY(0) - 6, w); ctx.textAlign = 'left'; }
+      else put(ctx, f0s, GX(f0) + 22, GY(0) - 4, w);
+      put(ctx, w - gx0 < 230 ? tr('斜率 = h，各金属都一样', 'slope = h for every metal') : tr('斜率 = h，各金属都一样', 'slope = h, the same for every metal'), gx0 + 8, gy1 + 10, w);
       cv.cv.setAttribute('aria-label', tr('光电效应模拟', 'Photoelectric effect simulation'));
       setRead(out, [
         tr('一个光子的能量 E = hc/λ = ', 'Energy of one photon E = hc/λ = ') + fmt(s.E, 2) + ' eV',
@@ -304,7 +347,7 @@
   function En(n) { return -RY_H / (n * n); }
 
   function hydrogen(box) {
-    var cv = makeCanvas(box, 0.5, 280), ctx = cv.ctx;
+    var cv = makeCanvas(box, 0.5, 280, 360), ctx = cv.ctx;
     var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
     var hi = slider(row, '从能级 n =', 'From level n =', 2, 6, 1, 3);
     var lo = slider(row, '跳到能级 n =', 'Down to level n =', 1, 5, 1, 2);
@@ -324,7 +367,8 @@
       var w = cv.size.w, h = cv.size.h, s = lines();
       hi.out.textContent = String(s.a); lo.out.textContent = String(s.b);
       ctx.clearRect(0, 0, w, h);
-      var lx0 = 128, lx1 = Math.max(w * 0.42, 260), ytop = 22, ybot = h - 78;
+      var phone = w < PHONE;
+      var lx0 = phone ? 104 : 128, lx1 = phone ? w - 70 : Math.max(w * 0.42, 260), ytop = phone ? 34 : 22, ybot = h - 78;
       var Y = function (E) { return ytop + (E / En(1)) * (ybot - ytop); };     // 0 eV at top, −13.6 eV at bottom
       font(ctx, 11);
       for (var n = 1; n <= 6; n++) {
@@ -332,10 +376,13 @@
         ctx.strokeStyle = on ? css('--qu') : css('--ink-3'); ctx.lineWidth = on ? 2.5 : 1;
         ctx.beginPath(); ctx.moveTo(lx0, y); ctx.lineTo(lx1, y); ctx.stroke();
         ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right';
-        if (n !== 5) ctx.fillText('n=' + n + '  ' + fmt(En(n), 2) + ' eV', lx0 - 6, y + (n === 6 ? -2 : n === 4 ? 7 : 4));
+        // n = 3, 4 and 6 lie close together, so their labels are nudged apart (n = 5 has no label)
+        if (n !== 5) ctx.fillText('n=' + n + '  ' + fmt(En(n), 2) + ' eV', lx0 - 6, y + (n === 6 ? (phone ? -3 : -2) : n === 4 ? (phone ? 4 : 7) : n === 3 && phone ? 6 : 4));
       }
       ctx.setLineDash([4, 4]); ctx.strokeStyle = css('--ink-3'); ctx.beginPath(); ctx.moveTo(lx0, Y(0)); ctx.lineTo(lx1, Y(0)); ctx.stroke(); ctx.setLineDash([]);
-      ctx.textAlign = 'left'; ctx.fillStyle = css('--ink-2'); ctx.fillText('n=∞  0 eV ' + tr('（电子离开原子）', '(electron leaves the atom)'), lx1 + 6, Y(0) + 4);
+      ctx.textAlign = 'left'; ctx.fillStyle = css('--ink-2');
+      if (phone) { ctx.fillText('n=∞  0 eV', lx1 + 6, Y(0) + 4); ctx.textAlign = 'right'; put(ctx, tr('电子离开原子', 'the electron leaves the atom'), lx1, Y(0) - 8, w); ctx.textAlign = 'left'; }
+      else ctx.fillText('n=∞  0 eV ' + tr('（电子离开原子）', '(electron leaves the atom)'), lx1 + 6, Y(0) + 4);
       // the electron dropping, then the photon leaving
       var ex = (lx0 + lx1) / 2, ya = Y(En(s.a)), yb = Y(En(s.b));
       var p = reduceMotion ? 1 : t;
@@ -348,7 +395,7 @@
         ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
         for (var x = wx0; x <= wx1; x += 1.5) { var yy = yb + 7 * Math.sin((x - wx0) * k); if (x === wx0) ctx.moveTo(x, yy); else ctx.lineTo(x, yy); }
         ctx.stroke();
-        ctx.fillStyle = css('--ink-2'); ctx.fillText(tr('光子 λ = ', 'photon λ = ') + fmt(s.lam, 1) + ' nm', Math.min(wx1, w - 150), yb - 12);
+        ctx.fillStyle = css('--ink-2'); put(ctx, tr('光子 λ = ', 'photon λ = ') + fmt(s.lam, 1) + ' nm', Math.max(ex + 12, Math.min(wx1, w - 150)), yb - 12, w);
       }
       // a spectrum strip 90–1900 nm, log scale, marking every line that ends on this lower level
       var sx0 = 20, sx1 = w - 20, sy = h - 46, Lmin = 90, Lmax = 1900;
@@ -364,7 +411,8 @@
       }
       ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
       [100, 200, 400, 700, 1000, 1800].forEach(function (g) { ctx.fillText(String(g), SX(g), sy + 30); });
-      ctx.fillText(tr('谱线位置（nm，对数刻度）：这一组终点相同的全部谱线', 'Line positions (nm, log scale): every line that ends on the same lower level'), (sx0 + sx1) / 2, h - 2);
+      put(ctx, phone ? tr('谱线位置（nm，对数刻度）：终点相同的全部谱线', 'Lines that end on the same level (nm, log scale)')
+                     : tr('谱线位置（nm，对数刻度）：这一组终点相同的全部谱线', 'Line positions (nm, log scale): every line that ends on the same lower level'), (sx0 + sx1) / 2, h - 2, w);
       cv.cv.setAttribute('aria-label', tr('氢原子能级跃迁', 'Hydrogen level transition') + ' ' + s.a + ' → ' + s.b);
       var vis = s.lam >= 380 && s.lam <= 750;
       setRead(out, [
@@ -377,7 +425,305 @@
     var life = lifecycle(box, cv, draw, tick);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen };
+  /* ---------------------------------------------------------------------------------------
+   * 4. The double slit, one electron at a time.
+   *    An electron accelerated through V volts (non-relativistic, V ≤ 2000 V here):
+   *      λ = h / sqrt(2 m_e e V)                                   (de Broglie, 1924)
+   *    Far-field probability at position x on a screen a distance L away
+   *    (OpenStax University Physics Vol. 3, §3.2 and §4.2–4.3):
+   *      both slits open, path unknown:  P12(x) ∝ cos²(π d x / λL) · (sin β / β)²,  β = π a x / λL
+   *      path known:                     P1 + P2 ∝ (sin β / β)²     (the cos² factor is gone)
+   *    Each electron is drawn as one dot at an x sampled from that probability.
+   * ------------------------------------------------------------------------------------- */
+  var M_E = 9.1093837139e-31;     // kg, electron mass (CODATA 2022)
+  var M_N = 1.67492750056e-27;    // kg, neutron mass (CODATA 2022)
+  var AMU = 1.66053906892e-27;    // kg, atomic mass constant (CODATA 2022)
+  var A0 = 5.29177210544e-11;     // m, Bohr radius (CODATA 2022)
+
+  function doubleslit(box) {
+    var cv = makeCanvas(box, 0.56, 330), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var volt = slider(row, '加速电压 V（伏）', 'Accelerating voltage V (volts)', 100, 2000, 50, 600);
+    var sep = slider(row, '缝间距 d（nm）', 'Slit separation d (nm)', 120, 600, 4, 272);
+    var wid = slider(row, '缝宽 a（nm）', 'Slit width a (nm)', 20, 120, 2, 62);
+    var rate = slider(row, '每秒电子数', 'Electrons per second', 0, 3, 0.5, 1.5);
+    var which = checkbox(row, ' 探测每个电子走哪条缝', ' Detect which slit each electron takes', false);
+    var curve = checkbox(row, ' 显示理论曲线', ' Show the predicted curve', false);
+    var add = button(row, '+1000 个电子', '+1000 electrons');
+    var clear = button(row, '↺ 清空', '↺ Clear');
+    var out = readout(box);
+
+    var L = 1.0, XW = 1.0e-3;                      // screen 1 m away; we show x from −1 mm to +1 mm
+    var NG = 1200, NB = 100, MAXN = 60000;
+    var cdf = new Float64Array(NG), pbin = new Float64Array(NB);
+    var hx = new Float32Array(MAXN), hy = new Float32Array(MAXN), bins = new Int32Array(NB), n = 0, acc = 0;
+    var layer = document.createElement('canvas'), lctx = layer.getContext('2d'), layerKey = '';
+
+    function lambda() { return H / Math.sqrt(2 * M_E * EV * volt.v); }
+    function prob(x) {
+      var lm = lambda(), b = Math.PI * wid.v * 1e-9 * x / (lm * L);
+      var env = b === 0 ? 1 : Math.pow(Math.sin(b) / b, 2);
+      if (which.checked) return env;
+      var c = Math.cos(Math.PI * sep.v * 1e-9 * x / (lm * L));
+      return 2 * c * c * env;
+    }
+    function rebuild() {
+      var sum = 0, i;
+      for (i = 0; i < NB; i++) pbin[i] = 0;
+      for (i = 0; i < NG; i++) {
+        var p = prob(-XW + 2 * XW * (i + 0.5) / NG);
+        sum += p; cdf[i] = sum; pbin[Math.floor(i * NB / NG)] += p;
+      }
+      for (i = 0; i < NG; i++) cdf[i] /= sum;
+      for (i = 0; i < NB; i++) pbin[i] /= sum;
+    }
+    function reset() {
+      n = 0; acc = 0; for (var i = 0; i < NB; i++) bins[i] = 0;
+      layerKey = '';
+      if (reduceMotion) addMany(3000);
+    }
+    function addOne() {
+      if (n >= MAXN) return;
+      var u = Math.random(), lo = 0, hi = NG - 1;
+      while (lo < hi) { var mid = (lo + hi) >> 1; if (cdf[mid] < u) lo = mid + 1; else hi = mid; }
+      var fx = (lo + Math.random()) / NG;            // 0..1 across the screen
+      hx[n] = fx; hy[n] = Math.random(); bins[Math.min(NB - 1, Math.floor(fx * NB))]++;
+      dot(n); n++;
+    }
+    function addMany(k) { for (var i = 0; i < k; i++) addOne(); }
+    function geom() {
+      var w = cv.size.w, h = cv.size.h, pl = 14, pr = 14;
+      var top = 26, mid = Math.round(h * 0.55);
+      return { w: w, h: h, x0: pl, x1: w - pr, sy0: top, sy1: mid, hy0: mid + 16, hy1: h - 44 };
+    }
+    function dot(i) {
+      if (!layerKey) return;
+      var g = geom();
+      lctx.fillRect(g.x0 + hx[i] * (g.x1 - g.x0) - 0.9, g.sy0 + 3 + hy[i] * (g.sy1 - g.sy0 - 6) - 0.9, 1.8, 1.8);
+    }
+    function repaint(key) {
+      var dpr = window.devicePixelRatio || 1;
+      layer.width = cv.cv.width; layer.height = cv.cv.height;
+      lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lctx.clearRect(0, 0, cv.size.w, cv.size.h);
+      lctx.fillStyle = css('--qu'); lctx.globalAlpha = 0.85;
+      layerKey = key;
+      for (var i = 0; i < n; i++) dot(i);
+    }
+    function tick(dt) {
+      acc += dt * Math.pow(10, rate.v);
+      var k = Math.floor(acc); acc -= k; addMany(Math.min(k, 400));
+    }
+
+    function draw() {
+      var g = geom(), w = g.w, h = g.h, lm = lambda();
+      volt.out.textContent = volt.v + ' V'; sep.out.textContent = sep.v + ' nm'; wid.out.textContent = wid.v + ' nm';
+      rate.out.textContent = '≈ ' + Math.round(Math.pow(10, rate.v)) + ' /s';
+      var key = w + 'x' + h + css('--qu');
+      if (key !== layerKey) repaint(key);
+      ctx.clearRect(0, 0, w, h);
+      // the detector screen with its dots
+      ctx.fillStyle = css('--surface-2'); ctx.fillRect(g.x0, g.sy0, g.x1 - g.x0, g.sy1 - g.sy0);
+      ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(layer, 0, 0); ctx.restore();
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(g.x0 + 0.5, g.sy0 + 0.5, g.x1 - g.x0 - 1, g.sy1 - g.sy0 - 1);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      ctx.fillText(tr('探测屏：一个点 = 一个电子', 'Detector screen: one dot = one electron'), g.x0, 16);
+      ctx.textAlign = 'right'; ctx.fillText('N = ' + n + (n >= MAXN ? tr('（已满，请清空）', ' (full: clear to go on)') : ''), g.x1, 16);
+      // histogram of arrivals, and the predicted counts N · P(bin)
+      var cmax = 5, i;
+      for (i = 0; i < NB; i++) { if (bins[i] > cmax) cmax = bins[i]; if (curve.checked && n * pbin[i] > cmax) cmax = n * pbin[i]; }
+      var bw = (g.x1 - g.x0) / NB, hh = g.hy1 - g.hy0;
+      ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.6;
+      for (i = 0; i < NB; i++) { var bh = bins[i] / cmax * hh; ctx.fillRect(g.x0 + i * bw, g.hy1 - bh, Math.max(1, bw - 0.6), bh); }
+      ctx.globalAlpha = 1;
+      if (curve.checked && n > 0) {
+        ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.5; ctx.beginPath();
+        for (i = 0; i < NB; i++) { var yy = g.hy1 - n * pbin[i] / cmax * hh, xx = g.x0 + (i + 0.5) * bw; if (i) ctx.lineTo(xx, yy); else ctx.moveTo(xx, yy); }
+        ctx.stroke();
+      }
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(g.x0, g.hy1 + 0.5); ctx.lineTo(g.x1, g.hy1 + 0.5); ctx.stroke();
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      ctx.fillText(tr('每一格里的电子数', 'Electrons counted in each bin') + (curve.checked ? tr('　细线 = 理论预言 N·P(x)', '   thin line = prediction N·P(x)') : ''), g.x0, g.hy0 - 3);
+      ctx.textAlign = 'center';
+      [-1000, -500, 0, 500, 1000].forEach(function (um) {
+        var tx = g.x0 + (um * 1e-6 + XW) / (2 * XW) * (g.x1 - g.x0);
+        ctx.fillRect(tx - 0.5, g.hy1, 1, 4);
+        ctx.textAlign = um === -1000 ? 'left' : um === 1000 ? 'right' : 'center';
+        ctx.fillText(String(um), tx, g.hy1 + 16);
+      });
+      ctx.textAlign = 'center';
+      ctx.fillText(tr('屏上的位置 x（μm）　缝到屏 L = 1 m', 'Position on the screen x (μm)   slits to screen L = 1 m'), (g.x0 + g.x1) / 2, h - 8);
+      cv.cv.setAttribute('aria-label', tr('双缝实验：电子逐个到达，已到达 ', 'Double slit: electrons arriving one by one, so far ') + n);
+      setRead(out, [
+        'λ = h/√(2·m·eV) = ' + fmt(lm * 1e12, 1) + ' pm',
+        tr('条纹间距 λL/d = ', 'Fringe spacing λL/d = ') + fmt(lm * L / (sep.v * 1e-9) * 1e6, 0) + ' μm',
+        tr('单缝包络第一个零点 λL/a = ', 'First zero of the single-slit envelope λL/a = ') + fmt(lm * L / (wid.v * 1e-9) * 1e6, 0) + ' μm',
+        which.checked ? tr('已知路径：P = P₁ + P₂，没有条纹', 'Path known: P = P₁ + P₂, no fringes')
+                      : tr('路径未知：P = |ψ₁ + ψ₂|²，有条纹', 'Path unknown: P = |ψ₁ + ψ₂|², fringes')
+      ]);
+    }
+    function changed() { rebuild(); reset(); draw(); life.kick(); }
+    [volt.input, sep.input, wid.input].forEach(function (i) { i.addEventListener('input', changed); });
+    rate.input.addEventListener('input', function () { draw(); life.kick(); });
+    which.addEventListener('change', changed);
+    curve.addEventListener('change', draw);
+    add.addEventListener('click', function () { addMany(1000); draw(); });
+    clear.addEventListener('click', function () { reset(); draw(); life.kick(); });
+    rebuild(); reset();
+    var life = lifecycle(box, cv, draw, tick);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 5. The matter-wave ladder: λ = h / p for anything that moves.
+   *    p = γ m v with γ = 1 / sqrt(1 − v²/c²), so the same line serves a fast electron.
+   *    Masses: electron and neutron CODATA 2022; C60 = 720 u; the sodium nanoparticles of
+   *    Pedalino et al. (arXiv:2507.21211) average 172 kDa at about 160 m/s, 8 nm across;
+   *    the basketball (0.65 kg, 10 m/s) is OpenStax University Physics Vol. 3, Example 6.11.
+   * ------------------------------------------------------------------------------------- */
+  var THINGS = [
+    { value: 'e', m: M_E, lv: 6.64, size: 0, zh: '电子', en: 'Electron' },
+    { value: 'n', m: M_N, lv: 3.44, size: 0, zh: '中子', en: 'Neutron' },
+    { value: 'c60', m: 720 * AMU, lv: 2.3, size: 1e-9, zh: 'C60 分子（720 u）', en: 'C60 molecule (720 u)' },
+    { value: 'na', m: 172000 * AMU, lv: 2.2, size: 8e-9, zh: '钠纳米颗粒（172 000 u）', en: 'Sodium nanoparticle (172,000 u)' },
+    { value: 'ball', m: 0.65, lv: 1, size: 0.24, zh: '篮球（0.65 kg）', en: 'Basketball (0.65 kg)' }
+  ];
+
+  function matterwave(box) {
+    var cv = makeCanvas(box, 0.36, 250), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var thing = select(row, '物体', 'Object', THINGS.map(function (t) { return { value: t.value, zh: t.zh, en: t.en }; }), 'e');
+    var speed = slider(row, '速度 v（m/s，对数）', 'Speed v (m/s, log scale)', -3, 8.4, 0.01, 6.64);
+    var out = readout(box);
+    var E0 = -36, E1 = 0;                           // axis from 10⁻³⁶ m to 1 m
+
+    function cur() { return THINGS.filter(function (t) { return t.value === thing.value; })[0]; }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, t = cur(), v = Math.min(Math.pow(10, speed.v), 0.99 * C);
+      var gamma = 1 / Math.sqrt(1 - v * v / (C * C)), p = gamma * t.m * v, lm = H / p;
+      speed.out.textContent = sci10(v, 1) + ' m/s';
+      ctx.clearRect(0, 0, w, h);
+      var pl = 18, pr = 18, ay = h - 58;
+      var X = function (m) { return pl + (Math.log10(m) - E0) / (E1 - E0) * (w - pl - pr); };
+      // axis with a tick every decade and a label every 6
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(pl, ay); ctx.lineTo(w - pr, ay); ctx.stroke();
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      for (var e = E0; e <= E1; e++) {
+        var tx = X(Math.pow(10, e)); ctx.fillStyle = css('--ink-3'); ctx.fillRect(tx - 0.5, ay, 1, e % 6 === 0 ? 7 : 3);
+        if (e % 6 === 0) { ctx.fillStyle = css('--ink-2'); ctx.fillText(e === 0 ? '1 m' : pow10(e), tx, ay + 20); }
+      }
+      ctx.fillStyle = css('--ink-2');
+      ctx.fillText(tr('长度（米，对数刻度：每一小格是 10 倍）', 'Length (metres, log scale: each small tick is a factor of 10)'), w / 2, h - 10);
+      // landmarks: visible light, an atom, a nucleus
+      for (var nm = 380; nm <= 750; nm += 5) { ctx.fillStyle = waveRGB(nm); ctx.fillRect(X(nm * 1e-9), ay - 9, Math.max(1.5, X((nm + 5) * 1e-9) - X(nm * 1e-9) + 0.5), 8); }
+      // the de Broglie wavelength: its line goes down first, so that every label stays readable on top of it
+      var lx = X(Math.max(lm, 1e-36));
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(lx, ay); ctx.lineTo(lx, 60); ctx.stroke(); ctx.lineWidth = 1;
+      function label(str, x, y, align) { ctx.textAlign = align; put(ctx, str, x, y, w, true); }
+      var marks = [[5.5e-7, '可见光', 'visible light', 0], [1e-10, '原子', 'atom', 1], [1e-15, '原子核', 'nucleus', 0]];
+      marks.forEach(function (mk) {
+        var mx = X(mk[0]), ty = ay - 16 - mk[3] * 14;
+        ctx.strokeStyle = css('--ink-3'); ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(mx, ay); ctx.lineTo(mx, ty + 3); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = css('--ink-2'); label(tr(mk[1], mk[2]), mx - (mk[3] ? 5 : 0), ty, mk[3] ? 'right' : 'center');
+      });
+      // the object's own size, when it has one
+      if (t.size) {
+        var sx = X(t.size);
+        ctx.strokeStyle = css('--ink-2'); ctx.beginPath(); ctx.moveTo(sx, ay - 12); ctx.lineTo(sx, ay - 42); ctx.stroke();
+        ctx.fillStyle = css('--ink-2'); ctx.beginPath(); ctx.moveTo(sx, ay - 2); ctx.lineTo(sx - 5, ay - 12); ctx.lineTo(sx + 5, ay - 12); ctx.fill();
+        label(tr('它自己的大小', 'its own size'), sx, ay - 46, 'center');
+      }
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(lx, ay, 5, 0, 7); ctx.fill();
+      var side = lx > w * 0.6 ? 'right' : 'left', off = side === 'right' ? -8 : 8;
+      font(ctx, 13); label('λ = h/p = ' + sci10(lm, 2) + ' m', lx + off, 34, side);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2');
+      label(tr(t.zh, t.en) + ' · v = ' + sci10(v, 1) + ' m/s', lx + off, 52, side);
+      cv.cv.setAttribute('aria-label', tr('物质波波长标尺：', 'Matter-wavelength ladder: ') + tr(t.zh, t.en) + ', λ = ' + sci10(lm, 2) + ' m');
+      setRead(out, [
+        tr('动量 p = γmv = ', 'Momentum p = γmv = ') + sci10(p, 2) + ' kg·m/s',
+        'λ = h/p = ' + sci10(lm, 2) + ' m',
+        tr('λ 是原子大小（10⁻¹⁰ m）的 ', 'λ is ') + sci10(lm / 1e-10, 1) + tr(' 倍', ' times the size of an atom (10⁻¹⁰ m)'),
+        tr('想在 1 m 外看到 1 mm 宽的条纹，缝距要 d = 1000·λ = ', 'For fringes 1 mm apart on a screen 1 m away the slits must be d = 1000·λ = ') + sci10(1000 * lm, 1) + ' m'
+      ]);
+    }
+    speed.input.addEventListener('input', draw);
+    thing.addEventListener('change', function () { speed.input.value = cur().lv; draw(); });
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 6. A de Broglie wave on a circular orbit (de Broglie 1924; OpenStax UP3 Eq. 6.59–6.60).
+   *    N = 2πr / λ is the number of wavelengths on the circumference. With the Coulomb force
+   *    as the centripetal force and λ = h/(mv), N = sqrt(r / a₀), so r = N² a₀.
+   *    The wave meets itself after one lap only when N is a whole number; then
+   *    m v r = N ħ (Bohr's condition) and E = −13.598434 eV / N².
+   *    After M laps the summed amplitude is |sin(πNM) / (M sin(πN))| of a single lap.
+   * ------------------------------------------------------------------------------------- */
+  function orbitwave(box) {
+    var cv = makeCanvas(box, 0.5, 290), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var num = slider(row, '周长上的波长数 N = 2πr/λ', 'Wavelengths on the circumference N = 2πr/λ', 1, 5, 0.05, 3);
+    var out = readout(box);
+    var LAPS = 4, M = 8;
+
+    function left(N) { var d = Math.abs(N - Math.round(N)); return d < 1e-6 ? 1 : Math.abs(Math.sin(Math.PI * N * M) / (M * Math.sin(Math.PI * N))); }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, N = num.v, whole = Math.abs(N - Math.round(N)) < 1e-6;
+      num.out.textContent = fmt(N, 2);
+      ctx.clearRect(0, 0, w, h);
+      var split = w < 560 ? w * 0.5 : w * 0.44;
+      var cx = split / 2, cy = (h - 30) / 2 + 6, R = Math.min(split / 2 - 34, (h - 30) / 2 - 30), A = Math.max(8, R * 0.16);
+      // the orbit and the nucleus
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([3, 4]);
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = css('--ink-2'); ctx.beginPath(); ctx.arc(cx, cy, 4, 0, 7); ctx.fill();
+      // the wave, lap after lap; later laps fainter
+      for (var lap = LAPS - 1; lap >= 0; lap--) {
+        ctx.strokeStyle = whole ? css('--qu') : (lap === 0 ? css('--qu') : css('--ink-3'));
+        ctx.globalAlpha = lap === 0 ? 1 : 0.6 - 0.13 * lap; ctx.lineWidth = lap === 0 ? 2.5 : 1.5;
+        ctx.beginPath();
+        for (var i = 0; i <= 360; i++) {
+          var th = i / 360 * 2 * Math.PI, rr = R + A * Math.sin(N * (th + 2 * Math.PI * lap));
+          var px = cx + rr * Math.cos(th), py = cy - rr * Math.sin(th);
+          if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+        }
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      // where a lap starts and ends
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx + R - A - 6, cy); ctx.lineTo(cx + R + A + 6, cy); ctx.stroke();
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      ctx.fillText(tr('起点 = 一圈的终点', 'start = end of a lap'), cx, h - 26);
+      ctx.fillStyle = whole ? css('--qu') : css('--ink-2');
+      var verdict = whole ? tr('首尾相接：每一圈都落在同一条线上', 'It closes: every lap falls on the same line')
+                          : tr('接不上：每绕一圈错开一点（灰线）', 'It does not close: each lap is shifted (grey)');
+      ctx.fillText(verdict, Math.max(cx, ctx.measureText(verdict).width / 2 + 4), h - 10);   // on a phone the text is wider than the orbit
+      // what is left after M laps, as a function of N
+      var gx0 = split + 44, gx1 = w - 14, gy0 = h - 56, gy1 = 30;
+      var GX = function (n) { return gx0 + (n - 1) / 4 * (gx1 - gx0); }, GY = function (v) { return gy0 - v * (gy0 - gy1); };
+      axes(ctx, gx0, gy0, gx1, gy1);
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      for (var n = 1; n <= 5; n++) ctx.fillText(String(n), GX(n), gy0 + 14);
+      ctx.fillText('N = 2πr/λ', (gx0 + gx1) / 2, gy0 + 30);
+      ctx.textAlign = 'right'; ctx.fillText('1', gx0 - 5, GY(1) + 4); ctx.fillText('0', gx0 - 5, GY(0) + 4);
+      var gt = tr('绕 8 圈叠加后剩下的振幅', 'Amplitude left after 8 laps are added');
+      ctx.textAlign = 'left'; ctx.fillText(gt, Math.max(4, Math.min(gx0 + 4, w - 6 - ctx.measureText(gt).width)), gy1 - 12);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.5; ctx.beginPath();
+      for (var j = 0; j <= 800; j++) { var nn = 1 + 4 * j / 800, yv = GY(left(nn)); if (j) ctx.lineTo(GX(nn), yv); else ctx.moveTo(GX(nn), yv); }
+      ctx.stroke();
+      ctx.fillStyle = whole ? css('--qu') : css('--ink-2'); ctx.beginPath(); ctx.arc(GX(N), GY(left(N)), 5, 0, 7); ctx.fill();
+      cv.cv.setAttribute('aria-label', tr('圆轨道上的 de Broglie 波，N = ', 'A de Broglie wave on a circular orbit, N = ') + fmt(N, 2));
+      setRead(out, [
+        tr('轨道半径 r = N²·a₀ = ', 'Orbit radius r = N²·a₀ = ') + fmt(N * N * A0 * 1e9, 4) + ' nm',
+        tr('8 圈后剩下的振幅：', 'Amplitude left after 8 laps: ') + fmt(left(N) * 100, 0) + ' %',
+        whole ? tr('允许的轨道：m·v·r = ', 'Allowed orbit: m·v·r = ') + Math.round(N) + 'ħ · E = −13.598434 / ' + Math.round(N) + '² = ' + '−' + fmt(-En(Math.round(N)), 3) + ' eV'
+              : tr('不是整数：波自己把自己抵消，这个半径不允许', 'Not a whole number: the wave cancels itself, so this radius is not allowed')
+      ]);
+    }
+    num.input.addEventListener('input', draw);
+    lifecycle(box, cv, draw);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];

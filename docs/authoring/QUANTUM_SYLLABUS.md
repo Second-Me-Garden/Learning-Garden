@@ -11,11 +11,11 @@ Labs: Python ≥ 3.12 + numpy 2.5.5 (PyPI, checked 2026-12-07); outputs are real
 |---|---|---|---|---|
 | lab-setup | Lab Setup | venv, complex numbers, trapezoid convergence, exact SI constants | — | published |
 | 0 | The Crises of Classical Physics | black body and Planck, photoelectric effect and Einstein, Rutherford atom collapse, Bohr levels | mode count 8πf²/c³; Planck mean energy; Larmor → dr/dt → collapse time; Bohr levels from L = nħ | published |
-| 1 | Wave–Particle Duality | de Broglie, Davisson–Germer, single-electron double slit, complementarity | de Broglie λ from Bohr orbits as standing waves; two-slit intensity from adding amplitudes | planned |
+| 1 | Wave–Particle Duality | photon momentum, de Broglie, Davisson–Germer, single-electron double slit, which-path information and complementarity | photon p = h/λ; 2πr = nλ → L = nħ; λ = h/√(2meV); two-slit intensity 4I₀cos²(πdx/λL) from adding two real waves (the single-slit envelope is borrowed and checked numerically in Lab B) | published |
 | 2 | The Maths Toolkit | complex numbers and phase, vectors and inner products, matrices and eigenvalues, probability; numpy practice for each | Euler formula; eigenvalues of a 2×2 Hermitian matrix; expectation value | planned |
 | 3 | The Wave Function & Schrödinger’s Equation | matrix and wave mechanics, Born rule, uncertainty, tunnelling | Schrödinger equation from plane waves + E = p²/2m + V; particle in a box; uncertainty from a Gaussian packet | planned |
 | 4 | Atoms, Spin & the Periodic Table | hydrogen orbitals, Stern–Gerlach, Pauli, Dirac and antimatter | hydrogen ground state solved; Pauli matrices and spin-½ measurement probabilities | planned |
-| 5 | Superposition, Measurement & Interpretation | collapse, Bloch sphere, decoherence, interpretations | state ↔ Bloch vector; density matrix losing its off-diagonal terms | planned |
+| 5 | Superposition, Measurement & Interpretation | collapse, Bloch sphere, decoherence, interpretations | state ↔ Bloch vector; density matrix losing its off-diagonal terms; the duality relation D² + V² ≤ 1 that Phase 1 states without proof | planned |
 | 6 | Entanglement & Bell’s Theorem | EPR, Bell, CHSH, Aspect, 2015 loophole-free tests, 2022 Nobel | CHSH bound 2 for local hidden variables; quantum value 2√2 | planned |
 | 7 | Quantum Matter & the First Quantum Revolution | bands, transistor, laser, superconductivity, MRI | band gap from two coupled wells → N wells; Einstein A and B coefficients | planned |
 | 8 | Quantum Information | qubits, gates, no-cloning, Deutsch, Shor, Grover | no-cloning from linearity; Grover rotation angle; period finding by QFT on a small case | planned |
