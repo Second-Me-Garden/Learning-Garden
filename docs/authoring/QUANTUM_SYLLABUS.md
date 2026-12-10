@@ -7,21 +7,30 @@ and wider (reading aids), step-by-step explanations, freely readable sources onl
 Reader: high-school physics and mathematics. Maths beyond that is in optional `details.math` folds.
 Labs: Python ≥ 3.12 + numpy 2.5.5 (PyPI, checked 2026-12-07); outputs are real runs.
 
-| Phase | Title | Core content | Status |
-|---|---|---|---|
-| lab-setup | Lab Setup | venv, complex numbers, trapezoid convergence, exact SI constants | published (this PR) |
-| 0 | The Crises of Classical Physics | black body and Planck, photoelectric effect and Einstein, Rutherford atom collapse, Bohr levels | published (this PR) |
-| 1 | Wave–Particle Duality | de Broglie, Davisson–Germer, single-electron double slit, complementarity | planned |
-| 2 | The Wave Function & Schrödinger’s Equation | matrix and wave mechanics, Born rule, uncertainty, tunnelling | planned |
-| 3 | Atoms, Spin & the Periodic Table | hydrogen orbitals, Stern–Gerlach, Pauli, Dirac and antimatter | planned |
-| 4 | Superposition, Measurement & Interpretation | collapse, Bloch sphere, decoherence, interpretations | planned |
-| 5 | Entanglement & Bell’s Theorem | EPR, Bell, CHSH, Aspect, 2015 loophole-free tests, 2022 Nobel | planned |
-| 6 | Quantum Matter & the First Quantum Revolution | bands, transistor, laser, superconductivity, MRI | planned |
-| 7 | Quantum Information | qubits, gates, no-cloning, Deutsch, Shor, Grover | planned |
-| 8 | Quantum Computers & Error Correction | hardware routes, surface code, below threshold | planned |
-| 9 | Quantum Communication & Cryptography | BB84, E91, satellite links, QKD networks, PQC | planned |
-| 10 | Quantum Sensing & Metrology | clocks, squeezed light in LIGO, NV centres, 2019 SI | planned |
-| 11 | Where Things Stand Today | advantage experiments, progress vs hype, next steps | planned |
+| Phase | Title | Core content | Derived step by step (details.math) | Status |
+|---|---|---|---|---|
+| lab-setup | Lab Setup | venv, complex numbers, trapezoid convergence, exact SI constants | — | published |
+| 0 | The Crises of Classical Physics | black body and Planck, photoelectric effect and Einstein, Rutherford atom collapse, Bohr levels | mode count 8πf²/c³; Planck mean energy; Larmor → dr/dt → collapse time; Bohr levels from L = nħ | published |
+| 1 | Wave–Particle Duality | de Broglie, Davisson–Germer, single-electron double slit, complementarity | de Broglie λ from Bohr orbits as standing waves; two-slit intensity from adding amplitudes | planned |
+| 2 | The Maths Toolkit | complex numbers and phase, vectors and inner products, matrices and eigenvalues, probability; numpy practice for each | Euler formula; eigenvalues of a 2×2 Hermitian matrix; expectation value | planned |
+| 3 | The Wave Function & Schrödinger’s Equation | matrix and wave mechanics, Born rule, uncertainty, tunnelling | Schrödinger equation from plane waves + E = p²/2m + V; particle in a box; uncertainty from a Gaussian packet | planned |
+| 4 | Atoms, Spin & the Periodic Table | hydrogen orbitals, Stern–Gerlach, Pauli, Dirac and antimatter | hydrogen ground state solved; Pauli matrices and spin-½ measurement probabilities | planned |
+| 5 | Superposition, Measurement & Interpretation | collapse, Bloch sphere, decoherence, interpretations | state ↔ Bloch vector; density matrix losing its off-diagonal terms | planned |
+| 6 | Entanglement & Bell’s Theorem | EPR, Bell, CHSH, Aspect, 2015 loophole-free tests, 2022 Nobel | CHSH bound 2 for local hidden variables; quantum value 2√2 | planned |
+| 7 | Quantum Matter & the First Quantum Revolution | bands, transistor, laser, superconductivity, MRI | band gap from two coupled wells → N wells; Einstein A and B coefficients | planned |
+| 8 | Quantum Information | qubits, gates, no-cloning, Deutsch, Shor, Grover | no-cloning from linearity; Grover rotation angle; period finding by QFT on a small case | planned |
+| 9 | Quantum Computers & Error Correction | hardware routes, surface code, below threshold | 3-qubit repetition code error rate 3p² − 2p³; threshold idea | planned |
+| 10 | Quantum Communication & Cryptography | BB84, E91, satellite links, QKD networks, PQC | BB84 25 % error rate under intercept-resend; teleportation algebra | planned |
+| 11 | Quantum Sensing & Metrology | clocks, squeezed light in LIGO, NV centres, 2019 SI | Ramsey fringe; standard quantum limit 1/√N vs Heisenberg 1/N | planned |
+| 12 | Where Things Stand Today | advantage experiments, progress vs hype, next steps | — | planned |
 
 Each later lesson ships in its own PR. Recent achievements (Phases 8–11) are checked against primary sources on
 the day the lesson is written, and dated on the page.
+
+## Depth of explanation (Founder decision, 2026-12-10)
+
+Asked whether the principles are explained in enough detail, the Founder chose to deepen the topic:
+
+1. Phase 0 gains the two derivations it only stated (the mode count, and the Larmor formula to the collapse rate). The Larmor formula itself is quoted from Maxwell theory with its source; “no radiation on a Bohr orbit” stays a postulate, because the old quantum theory has no reason for it.
+2. A lesson on mathematical tools (Phase 2) sits between duality and the wave function, so the topic has thirteen lessons.
+3. Every later lesson derives at least one core formula from its assumptions to the result in a `details.math` fold (the column above). A step that is borrowed rather than derived is named as borrowed, with a free source.
