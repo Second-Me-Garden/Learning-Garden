@@ -25,7 +25,7 @@ window.LG_TOPICS = {
   ],
   relations: [
     { a: "quantum", b: "gpu-cuda",
-      why: { "zh-CN": "在经典计算机上模拟 n 个 qubit 要存 2^n 个复数振幅、做大矩阵乘法，正是 GPU 擅长的线性代数；量子专题 Phase 7–8 的模拟器就是这样工作的。", en: "Simulating n qubits on a classical computer means storing 2^n complex amplitudes and multiplying large matrices, exactly the linear algebra GPUs are good at; the simulators of Quantum Phases 7–8 work this way." } },
+      why: { "zh-CN": "在经典计算机上模拟 n 个 qubit 要存 2^n 个复数振幅、做大矩阵乘法，正是 GPU 擅长的线性代数；量子专题 Phase 8–9 的模拟器就是这样工作的。", en: "Simulating n qubits on a classical computer means storing 2^n complex amplitudes and multiplying large matrices, exactly the linear algebra GPUs are good at; the simulators of Quantum Phases 8–9 work this way." } },
     { a: "kernel-engineering", b: "llm-inference-kernels",
       why: { "zh-CN": "两种「kernel」：OS 内核管设备、内存与调度，GPU 内核在它之上跑推理；驱动与 DMA（Phase 5）正好接上 CUDA graphs 与显存布局。", en: "Two kinds of kernel: the OS kernel owns devices, memory and scheduling, and GPU kernels run on top of it; drivers and DMA (Phase 5) meet CUDA graphs and device-memory layouts here." } },
     { a: "gpu-cuda", b: "llm-inference-kernels",
