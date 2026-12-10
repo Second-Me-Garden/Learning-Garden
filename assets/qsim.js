@@ -31,6 +31,8 @@
   }
   function pair(zh, en) { return [el('span', { lang: 'zh-CN', text: zh }), el('span', { lang: 'en', text: en })]; }
   function fmt(x, d) { return Number(x).toFixed(d); }
+  /* Like fmt, for values that may be negative: a true minus sign, and never “−0.000”. */
+  function num(x, d) { var t = Number(x).toFixed(d); if (Number(t) === 0) t = t.replace('-', ''); return t.replace('-', '−'); }
 
   /* Approximate sRGB colour of a wavelength in nm (a common piecewise fit after Dan Bruton).
    * Outside 380–750 nm returns null: the light is invisible (UV or IR). */
@@ -723,7 +725,234 @@
     lifecycle(box, cv, draw);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave };
+  /* An arrow from (x0, y0) to (x1, y1) in the current stroke colour, with a filled head. */
+  function arrowTo(ctx, x0, y0, x1, y1, head) {
+    var a = Math.atan2(y1 - y0, x1 - x0), L = Math.hypot(x1 - x0, y1 - y0), hd = Math.min(head || 9, L * 0.6);
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    if (L < 2) return;
+    ctx.fillStyle = ctx.strokeStyle; ctx.beginPath(); ctx.moveTo(x1, y1);
+    ctx.lineTo(x1 - hd * Math.cos(a - 0.4), y1 - hd * Math.sin(a - 0.4)); ctx.lineTo(x1 - hd * Math.cos(a + 0.4), y1 - hd * Math.sin(a + 0.4));
+    ctx.closePath(); ctx.fill();
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 7. Adding arrows. N complex numbers, each turned by φ from the one before, placed head to tail.
+   *    N = 2 with lengths A₁ = 1 and A₂:  |A₁ + A₂ e^{iφ}|² = A₁² + A₂² + 2 A₁ A₂ cos φ
+   *                                        (Feynman Lectures Vol. I, Eq. 29.16)
+   *    N equal arrows:                     |Σ e^{ikφ}|² = sin²(Nφ/2) / sin²(φ/2)        (Eq. 30.3)
+   *    An overall phase α turns every arrow together and changes no squared modulus.
+   * ------------------------------------------------------------------------------------- */
+  function phasor(box) {
+    var cv = makeCanvas(box, 0.42, 280, 480), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var ph = slider(row, '相邻箭头的夹角 φ（度）', 'Angle φ between neighbours (degrees)', 0, 360, 1, 60);
+    var num = slider(row, '箭头个数 N', 'Number of arrows N', 2, 8, 1, 2);
+    var rat = slider(row, '第二个箭头的长度 A₂/A₁（N = 2 时）', 'Length of the second arrow A₂/A₁ (when N = 2)', 0, 1, 0.05, 1);
+    var glob = slider(row, '整体相位 α（度）', 'Overall phase α (degrees)', 0, 360, 1, 0);
+    var out = readout(box);
+
+    function amps() { var N = num.v, a = []; for (var k = 0; k < N; k++) a.push(k === 1 && N === 2 ? rat.v : 1); return a; }
+    function total(deg, a) { var f = deg * Math.PI / 180, re = 0, im = 0; a.forEach(function (A, k) { re += A * Math.cos(k * f); im += A * Math.sin(k * f); }); return re * re + im * im; }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, N = num.v, a = amps(), f = ph.v * Math.PI / 180, al = glob.v * Math.PI / 180;
+      ph.out.textContent = ph.v + '°'; num.out.textContent = String(N); rat.out.textContent = fmt(rat.v, 2); glob.out.textContent = glob.v + '°';
+      rat.input.disabled = N !== 2;
+      ctx.clearRect(0, 0, w, h);
+      // the arrows, head to tail; the picture is centred on the chain's bounding box
+      var pw = phone ? w : w * 0.46, phh = phone ? 250 : h, sumA = a.reduce(function (t, x) { return t + x; }, 0);
+      var U = (Math.min(pw, phh) - 64) / Math.max(sumA, 1.5), pts = [[0, 0]];
+      a.forEach(function (A, k) { var q = pts[pts.length - 1]; pts.push([q[0] + A * Math.cos(al + k * f), q[1] + A * Math.sin(al + k * f)]); });
+      var xs = pts.map(function (q) { return q[0]; }), ys = pts.map(function (q) { return q[1]; });
+      var mx = (Math.min.apply(null, xs) + Math.max.apply(null, xs)) / 2, my = (Math.min.apply(null, ys) + Math.max.apply(null, ys)) / 2;
+      var PX = function (q) { return pw / 2 + (q[0] - mx) * U; }, PY = function (q) { return phh / 2 + 8 - (q[1] - my) * U; };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('箭头首尾相接；粗箭头是它们的和', 'Arrows head to tail; the thick arrow is their sum'), 10, 16, w);
+      ctx.lineWidth = 2;
+      for (var k = 0; k < N; k++) { ctx.strokeStyle = css(k % 2 ? '--ink-3' : '--ink-2'); arrowTo(ctx, PX(pts[k]), PY(pts[k]), PX(pts[k + 1]), PY(pts[k + 1]), 8); }
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 3.5; arrowTo(ctx, PX(pts[0]), PY(pts[0]), PX(pts[N]), PY(pts[N]), 11);
+      ctx.fillStyle = css('--ink-2'); ctx.beginPath(); ctx.arc(PX(pts[0]), PY(pts[0]), 3.5, 0, 7); ctx.fill();
+      // |sum|² against φ
+      var gx0 = (phone ? 0 : pw) + 46, gx1 = w - 14, gy0 = h - 46, gy1 = phone ? phh + 30 : 34, top = sumA * sumA;
+      var GX = function (d) { return gx0 + d / 360 * (gx1 - gx0); }, GY = function (v) { return gy0 - v / top * (gy0 - gy1); };
+      axes(ctx, gx0, gy0, gx1, gy1);
+      ctx.lineWidth = 1; font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      [0, 90, 180, 270, 360].forEach(function (d) { ctx.fillText(d + '°', GX(d), gy0 + 14); });
+      ctx.fillText(tr('夹角 φ', 'angle φ'), (gx0 + gx1) / 2, gy0 + 30);
+      ctx.textAlign = 'right'; ctx.fillText('0', gx0 - 5, GY(0) + 4); ctx.fillText(fmt(top, top % 1 ? 2 : 0), gx0 - 5, GY(top) + 4);
+      ctx.textAlign = 'left'; put(ctx, tr('|箭头之和|²', '|sum of the arrows|²'), gx0 + 6, gy1 - 10, w);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.5; ctx.beginPath();
+      for (var d = 0; d <= 360; d += 1) { var yv = GY(total(d, a)); if (d) ctx.lineTo(GX(d), yv); else ctx.moveTo(GX(d), yv); }
+      ctx.stroke();
+      var now = total(ph.v, a);
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(GX(ph.v), GY(now), 5, 0, 7); ctx.fill();
+      cv.cv.setAttribute('aria-label', tr('箭头相加：N = ', 'Adding arrows: N = ') + N + ', φ = ' + ph.v + '°');
+      var sh = Math.sin(f / 2), closed = Math.abs(sh) < 1e-9 ? N * N : Math.pow(Math.sin(N * f / 2) / sh, 2);
+      setRead(out, [
+        tr('|和|² = ', '|sum|² = ') + fmt(now, 3) + tr('（单个箭头 = 1）', ' (one arrow = 1)'),
+        N === 2 ? 'A₁² + A₂² + 2·A₁·A₂·cos φ = ' + fmt(1 + rat.v * rat.v + 2 * rat.v * Math.cos(f), 3)
+                : 'sin²(Nφ/2) / sin²(φ/2) = ' + fmt(closed, 3),
+        tr('φ = 2π·Δr/λ：路程差 Δr = ', 'φ = 2π·Δr/λ: path difference Δr = ') + fmt(ph.v / 360, 3) + ' λ',
+        now > 0.98 * top ? tr('箭头排成一条直线：相长', 'The arrows line up: constructive')
+          : now < 0.004 * top ? tr('箭头首尾相接绕回起点：相消', 'The arrows close up on their start: destructive')
+          : tr('介于相长和相消之间', 'Between constructive and destructive')
+      ]);
+    }
+    [ph.input, num.input, rat.input, glob.input].forEach(function (i) { i.addEventListener('input', draw); });
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 8. Euler's formula as a limit: (1 + iθ/n)ⁿ → cos θ + i sin θ.
+   *    Each factor 1 + iθ/n has modulus sqrt(1 + θ²/n²) and angle arctan(θ/n), so the product has
+   *    modulus (1 + θ²/n²)^(n/2) → 1 and angle n·arctan(θ/n) → θ. The broken line joins the
+   *    partial products (1 + iθ/n)^k, k = 0 … n.
+   * ------------------------------------------------------------------------------------- */
+  function euler(box) {
+    var cv = makeCanvas(box, 0.5, 330, 340), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var th = slider(row, '角度 θ（度）', 'Angle θ (degrees)', 0, 360, 1, 80);
+    var nn = slider(row, '步数 n', 'Number of steps n', 1, 200, 1, 4);
+    var out = readout(box);
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, t = th.v * Math.PI / 180, n = nn.v;
+      th.out.textContent = th.v + '°'; nn.out.textContent = String(n);
+      ctx.clearRect(0, 0, w, h);
+      var pts = [[1, 0]], fr = 1, fi = t / n;
+      for (var k = 0; k < n; k++) { var q = pts[k]; pts.push([q[0] * fr - q[1] * fi, q[0] * fi + q[1] * fr]); }
+      var end = pts[n], mod = Math.hypot(end[0], end[1]), ang = n * Math.atan(t / n);
+      var ext = Math.max(1.25, Math.min(3.2, pts.reduce(function (m, q) { return Math.max(m, Math.abs(q[0]), Math.abs(q[1])); }, 0) * 1.08));
+      var cx = w / 2, cy = h / 2 + 6, R = (Math.min(w, h) / 2 - 24) / ext;
+      var X = function (q) { return cx + q[0] * R; }, Y = function (q) { return cy - q[1] * R; };
+      // axes, unit circle
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - R * ext, cy); ctx.lineTo(cx + R * ext, cy); ctx.moveTo(cx, cy - R * ext); ctx.lineTo(cx, cy + R * ext); ctx.stroke();
+      ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.arc(cx, cy, R, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      ctx.fillText('1', cx + R + 4, cy + 14); ctx.fillText('i', cx + 5, cy - R - 4); ctx.fillText('Re', cx + R * ext - 16, cy - 6); ctx.fillText('Im', cx + 6, cy - R * ext + 10);
+      put(ctx, tr('折线：(1 + iθ/n)ᵏ，k = 0 … n　空心圆：e^(iθ)', 'Broken line: (1 + iθ/n)ᵏ, k = 0 … n   open circle: e^(iθ)'), 10, 16, w);
+      // the target e^{iθ} with its projections
+      var tg = [Math.cos(t), Math.sin(t)];
+      ctx.strokeStyle = css('--qu'); ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(X(tg), Y(tg)); ctx.lineTo(X(tg), cy); ctx.moveTo(X(tg), Y(tg)); ctx.lineTo(cx, Y(tg)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(cx, cy, Math.min(26, R * 0.3), -t, 0); ctx.stroke();
+      // the partial products
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = n > 40 ? 1.5 : 2; ctx.beginPath();
+      pts.forEach(function (q, k) { if (k) ctx.lineTo(X(q), Y(q)); else ctx.moveTo(X(q), Y(q)); });
+      ctx.stroke();
+      if (n <= 40) { ctx.fillStyle = css('--ink-2'); pts.forEach(function (q) { ctx.beginPath(); ctx.arc(X(q), Y(q), n > 16 ? 2 : 3, 0, 7); ctx.fill(); }); }
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(X(tg), Y(tg), 6, 0, 7); ctx.stroke();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(X(end), Y(end), 4.5, 0, 7); ctx.fill();
+      var off = Math.abs(end[0]) > ext || Math.abs(end[1]) > ext;
+      if (off) { ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, tr('终点在画面之外：n 太小', 'The end point is off the picture: n is too small'), 10, h - 10, w, true); }
+      cv.cv.setAttribute('aria-label', tr('Euler 公式的极限：θ = ', 'Euler formula as a limit: θ = ') + th.v + '°, n = ' + n);
+      var dist = Math.hypot(end[0] - tg[0], end[1] - tg[1]), sg = function (v) { var t = num(v, 5); return t.charAt(0) === '−' ? ' − ' + t.slice(1) : ' + ' + t; };
+      setRead(out, [
+        'θ = ' + th.v + '° = ' + fmt(t, 4) + ' rad',
+        '(1 + iθ/n)ⁿ = ' + num(end[0], 5) + sg(end[1]) + 'i',
+        'cos θ + i·sin θ = ' + num(tg[0], 5) + sg(tg[1]) + 'i',
+        tr('长度 ', 'Length ') + fmt(mod, 5) + tr('（趋向 1）· 角度 ', ' (tends to 1) · angle ') + fmt(ang * 180 / Math.PI, 2) + '°' + tr('（趋向 θ）', ' (tends to θ)'),
+        tr('两者的距离 ', 'Distance between the two ') + (dist < 1e-4 && dist > 0 ? sci10(dist, 1) : fmt(dist, 5))
+      ]);
+    }
+    [th.input, nn.input].forEach(function (i) { i.addEventListener('input', draw); });
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 9. A real symmetric 2×2 matrix H = [[a, c], [c, b]] acting on the plane.
+   *    Eigenvalues  λ₁,₂ = (a + b)/2 ∓ sqrt(((a − b)/2)² + c²); the eigenvector of the larger one
+   *    points along the angle ½·atan2(2c, a − b), the other at right angles to it.
+   *    For a unit vector ψ at angle t:  p₂ = cos²(t − angle), p₁ = 1 − p₂,
+   *    ⟨H⟩ = p₁λ₁ + p₂λ₂ = ψᵀHψ,  σ² = p₁λ₁² + p₂λ₂² − ⟨H⟩².
+   *    "Measure" draws λ₁ or λ₂ at random with those probabilities; the running mean is marked.
+   * ------------------------------------------------------------------------------------- */
+  function eigen2(box) {
+    var cv = makeCanvas(box, 0.46, 310, 560), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sa = slider(row, '对角元 a', 'Diagonal entry a', -2, 2, 0.01, 0.78);
+    var sb = slider(row, '对角元 b', 'Diagonal entry b', -2, 2, 0.01, 1.42);
+    var sc = slider(row, '非对角元 c', 'Off-diagonal entry c', -2, 2, 0.01, 0.38);
+    var st = slider(row, 'ψ 的角度（度）', 'Angle of ψ (degrees)', 0, 360, 1, 35);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var meas = button(row2, '测 100 次', 'Measure 100 times'), clr = button(row2, '↺ 清空', '↺ Clear');
+    var out = readout(box);
+    var S = { n: 0, sum: 0 };
+
+    function model() {
+      var a = sa.v, b = sb.v, c = sc.v, t = st.v * Math.PI / 180, mid = (a + b) / 2, half = Math.sqrt((a - b) * (a - b) / 4 + c * c);
+      var al = half < 1e-9 ? 0 : 0.5 * Math.atan2(2 * c, a - b), p2 = Math.pow(Math.cos(t - al), 2), p1 = 1 - p2, l1 = mid - half, l2 = mid + half;
+      var x = Math.cos(t), y = Math.sin(t), hx = a * x + c * y, hy = c * x + b * y, mean = p1 * l1 + p2 * l2;
+      return { a: a, b: b, c: c, t: t, al: al, l1: l1, l2: l2, p1: p1, p2: p2, x: x, y: y, hx: hx, hy: hy, mean: mean, sand: x * hx + y * hy,
+               sigma: Math.sqrt(Math.max(0, p1 * l1 * l1 + p2 * l2 * l2 - mean * mean)) };
+    }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, m = model();
+      sa.out.textContent = num(m.a, 2); sb.out.textContent = num(m.b, 2); sc.out.textContent = num(m.c, 2); st.out.textContent = st.v + '°';
+      ctx.clearRect(0, 0, w, h);
+      var pw = phone ? w : w * 0.5, phh = phone ? 300 : h, cx = pw / 2, cy = phh / 2 + (phone ? 16 : 10);
+      var U = (Math.min(pw, phh) / 2 - (phone ? 36 : 30)) / Math.max(1.05, Math.abs(m.l1), Math.abs(m.l2));
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      if (phone) { put(ctx, tr('虚线圆：所有长度为 1 的 ψ', 'Dashed circle: every ψ of length 1'), 10, 16, w); put(ctx, tr('实线：它们被 H 变成的样子', 'Solid curve: where H sends them'), 10, 31, w); }
+      else put(ctx, tr('虚线圆：所有长度为 1 的 ψ　实线：它们被 H 变成的样子', 'Dashed circle: every ψ of length 1   solid curve: where H sends them'), 10, 16, w);
+      // the unit circle and its image
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.arc(cx, cy, U, 0, 2 * Math.PI); ctx.stroke(); ctx.setLineDash([]);
+      ctx.beginPath();
+      for (var i = 0; i <= 180; i++) { var u = i / 180 * 2 * Math.PI, ex = m.a * Math.cos(u) + m.c * Math.sin(u), ey = m.c * Math.cos(u) + m.b * Math.sin(u); if (i) ctx.lineTo(cx + ex * U, cy - ey * U); else ctx.moveTo(cx + ex * U, cy - ey * U); }
+      ctx.stroke();
+      // the two eigen-directions
+      var ext = Math.min(pw, phh) / 2 - (phone ? 18 : 12), top = phone ? 45 : 30;
+      var tips = [[cx + m.x * U, cy - m.y * U], [cx + m.hx * U, cy - m.hy * U]];
+      [[m.al + Math.PI / 2, 'λ₁ = ' + num(m.l1, 2)], [m.al, 'λ₂ = ' + num(m.l2, 2)]].forEach(function (e) {
+        var dx = Math.cos(e[0]), dy = Math.sin(e[0]);
+        if (dy < 0 || (Math.abs(dy) < 1e-9 && dx < 0)) { dx = -dx; dy = -dy; }           // the upper end first
+        var far = function (sg) { return Math.min.apply(null, tips.map(function (q) { return Math.hypot(cx + sg * dx * ext - q[0], cy - sg * dy * ext - q[1]); })); };
+        var lx = dx, ly = dy; if (far(-1) > far(1) + 1) { lx = -dx; ly = -dy; }              // label the end further from ψ and H·ψ
+        ctx.strokeStyle = css('--ink-3'); ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(cx - dx * ext, cy + dy * ext); ctx.lineTo(cx + dx * ext, cy - dy * ext); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = css('--ink-2'); ctx.textAlign = lx >= 0 ? 'left' : 'right'; put(ctx, e[1], cx + lx * ext + (lx >= 0 ? 4 : -4), Math.min(phh - 6, Math.max(top, cy - ly * ext + 4)), pw, true);
+      });
+      // ψ and Hψ
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 2; arrowTo(ctx, cx, cy, cx + m.x * U, cy - m.y * U, 9);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 3; arrowTo(ctx, cx, cy, cx + m.hx * U, cy - m.hy * U, 11);
+      ctx.textAlign = m.x >= 0 ? 'left' : 'right'; ctx.fillStyle = css('--ink-2'); put(ctx, 'ψ', cx + m.x * U * 1.08 + (m.x >= 0 ? 3 : -3), cy - m.y * U * 1.08 + (m.y >= 0 ? 4 : 10), pw, true);
+      ctx.textAlign = 'left';
+      ctx.fillStyle = css('--qu'); put(ctx, 'H·ψ', cx + m.hx * U + (m.hx >= 0 ? 8 : -30), cy - m.hy * U + (m.hy >= 0 ? -6 : 14), pw, true);
+      var flat = m.l2 - m.l1 < 1e-9, same = flat || m.p1 * m.p2 < 4e-4;    // an eigenvector has zero spread: p₁·p₂ = 0
+      // probabilities as bars
+      var bx = (phone ? 0 : pw) + 40, bw = w - 14 - bx, by0 = phone ? phh + 150 : h * 0.56, bh = phone ? 110 : h * 0.56 - 50;
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(bx, by0); ctx.lineTo(bx + bw, by0); ctx.stroke();
+      ctx.textAlign = 'left'; ctx.fillStyle = css('--ink-2'); put(ctx, tr('测得 λ₁、λ₂ 的概率', 'Probability of finding λ₁, λ₂'), bx, by0 - bh - 12, w);
+      [[m.p1, 'p₁', 0.28], [m.p2, 'p₂', 0.62]].forEach(function (e) {
+        var x0 = bx + bw * e[2] - 22;
+        ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.8; ctx.fillRect(x0, by0 - e[0] * bh, 44, e[0] * bh); ctx.globalAlpha = 1;
+        ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center'; ctx.fillText(e[1] + ' = ' + fmt(e[0], 3), x0 + 22, by0 + 15);
+      });
+      // a number line with the eigenvalues, the expectation value and the running mean
+      var ny = h - 44, lo = Math.min(m.l1, 0) - 0.3, hi = Math.max(m.l2, 0) + 0.3, NX = function (v) { return bx + (v - lo) / (hi - lo) * bw; };
+      ctx.strokeStyle = css('--ink-3'); ctx.beginPath(); ctx.moveTo(bx, ny); ctx.lineTo(bx + bw, ny); ctx.stroke();
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      ctx.fillRect(NX(0) - 0.5, ny, 1, 5); ctx.fillText('0', NX(0), ny + 17);
+      [[m.l1, 'λ₁'], [m.l2, 'λ₂']].forEach(function (e) { ctx.fillStyle = css('--ink-2'); ctx.fillRect(NX(e[0]) - 1, ny - 7, 2, 14); if (Math.abs(NX(e[0]) - NX(0)) > 12) ctx.fillText(e[1], NX(e[0]), ny + 17); });
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.moveTo(NX(m.mean), ny - 3); ctx.lineTo(NX(m.mean) - 6, ny - 15); ctx.lineTo(NX(m.mean) + 6, ny - 15); ctx.fill();
+      ctx.textAlign = 'center'; put(ctx, '⟨H⟩ = ' + num(m.mean, 3), NX(m.mean), ny - 20, w);
+      if (S.n) { ctx.strokeStyle = css('--ink'); ctx.fillStyle = css('--surface'); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(NX(S.sum / S.n), ny, 4.5, 0, 7); ctx.fill(); ctx.stroke(); }
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center'; put(ctx, tr('三角：期望值　圆点：已测结果的平均', 'Triangle: expectation value   dot: mean of the results so far'), bx + bw / 2, h - 6, w);
+      cv.cv.setAttribute('aria-label', tr('2×2 对称矩阵的本征向量与期望值', 'Eigenvectors and expectation value of a 2×2 symmetric matrix'));
+      setRead(out, [
+        'λ₁,₂ = (a + b)/2 ∓ √(((a − b)/2)² + c²) = ' + num(m.l1, 3) + ', ' + num(m.l2, 3),
+        '⟨H⟩ = p₁·λ₁ + p₂·λ₂ = ' + num(m.mean, 3) + ' · ⟨ψ|H|ψ⟩ = ' + num(m.sand, 3) + ' · σ = ' + fmt(m.sigma, 3),
+        flat ? tr('λ₁ = λ₂：每个方向的 ψ 都是本征向量', 'λ₁ = λ₂: ψ is an eigenvector in every direction')
+          : same ? tr('H·ψ 与 ψ 在同一条直线上：ψ 是本征向量', 'H·ψ lies along ψ: ψ is an eigenvector') : tr('H·ψ 的方向和 ψ 不同：ψ 不是本征向量', 'H·ψ points another way: ψ is not an eigenvector'),
+        S.n ? tr('已测 ', 'Measured ') + S.n + tr(' 次：平均 ', ' times: mean ') + num(S.sum / S.n, 3) + ' · σ/√N = ' + fmt(m.sigma / Math.sqrt(S.n), 3)
+            : tr('还没有测量：点「测 100 次」', 'No measurements yet: press “Measure 100 times”')
+      ]);
+    }
+    function changed() { S.n = 0; S.sum = 0; draw(); }
+    [sa.input, sb.input, sc.input, st.input].forEach(function (i) { i.addEventListener('input', changed); });
+    meas.addEventListener('click', function () { var m = model(); for (var i = 0; i < 100; i++) { S.sum += Math.random() < m.p2 ? m.l2 : m.l1; S.n++; } draw(); });
+    clr.addEventListener('click', changed);
+    lifecycle(box, cv, draw);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2 };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
