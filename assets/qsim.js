@@ -2619,7 +2619,365 @@
     var life = lifecycle(box, cv, draw, tick);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr };
+  /* ---------------------------------------------------------------------------------------
+   * 25. Two qubits and a row of gates. The state is four complex amplitudes c₀₀, c₀₁, c₁₀, c₁₁
+   *     (qubit 0 is written on the left) and each button applies one gate:
+   *       X = [[0,1],[1,0]]   Z = diag(1, −1)   S = diag(1, i)   H = [[1,1],[1,−1]]/√2   CNOT: |10⟩ ↔ |11⟩
+   *     A product state has c₀₀·c₁₁ − c₀₁·c₁₀ = 0 (Phase 6). The Bloch vector of one qubit by itself is
+   *     x = 2·Re ρ₀₁, y = −2·Im ρ₀₁, z = ρ₀₀ − ρ₁₁ with ρ its reduced matrix: length 1 for a product
+   *     state, 0 for a Bell pair.
+   * ------------------------------------------------------------------------------------- */
+  var QG_MAX = 12;
+  function qgApply(c, g) {                        // c: four [re, im]; g: { k: 'H', q: 0 }
+    var o = c.map(function (z) { return [z[0], z[1]]; }), m = g.q === 0 ? 2 : 1, i, a, b, s = Math.SQRT1_2;   // qubit 0 is the high bit
+    if (g.k === 'CNOT') { o[2] = [c[3][0], c[3][1]]; o[3] = [c[2][0], c[2][1]]; return o; }
+    for (i = 0; i < 4; i++) {
+      if (i & m) continue;
+      a = c[i]; b = c[i | m];
+      if (g.k === 'X') { o[i] = [b[0], b[1]]; o[i | m] = [a[0], a[1]]; }
+      else if (g.k === 'Z') o[i | m] = [-b[0], -b[1]];
+      else if (g.k === 'S') o[i | m] = [-b[1], b[0]];
+      else if (g.k === 'H') { o[i] = [(a[0] + b[0]) * s, (a[1] + b[1]) * s]; o[i | m] = [(a[0] - b[0]) * s, (a[1] - b[1]) * s]; }
+    }
+    return o;
+  }
+  function qgBloch(c, q) {
+    var pairs = q === 0 ? [[0, 2], [1, 3]] : [[0, 1], [2, 3]], r00 = 0, r11 = 0, re = 0, im = 0;
+    pairs.forEach(function (ij) {
+      var a = c[ij[0]], b = c[ij[1]];
+      r00 += a[0] * a[0] + a[1] * a[1]; r11 += b[0] * b[0] + b[1] * b[1];
+      re += a[0] * b[0] + a[1] * b[1]; im += a[1] * b[0] - a[0] * b[1];          // ρ₀₁ = Σ a·conj(b)
+    });
+    return [2 * re, -2 * im, r00 - r11];
+  }
+  function qgAmp(z, d) {
+    var re = Math.abs(z[0]) > 5e-7, im = Math.abs(z[1]) > 5e-7;
+    if (!re && !im) return '0';
+    var sr = (z[0] > 0 ? '+' : '') + num(z[0], d), si = (z[1] > 0 ? '+' : '') + num(z[1], d) + 'i';
+    return !im ? sr : !re ? si : sr + si;
+  }
+  function qgName(v) {
+    var names = [[[0, 0, 1], '|0⟩'], [[0, 0, -1], '|1⟩'], [[1, 0, 0], '|+⟩'], [[-1, 0, 0], '|−⟩'], [[0, 1, 0], '|+i⟩'], [[0, -1, 0], '|−i⟩']], i;
+    for (i = 0; i < names.length; i++) if (vdot(v, names[i][0]) > 1 - 1e-6) return names[i][1];
+    return vtxt(v, 2);
+  }
+  function gates(box) {
+    var cv = makeCanvas(box, 0.31, 280, 400), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var G = [], counts = [0, 0, 0, 0], shots = 0;
+    var SUB = ['₀', '₁'];
+    [['H', 0], ['X', 0], ['Z', 0], ['S', 0], ['H', 1], ['X', 1], ['Z', 1], ['CNOT', 0]].forEach(function (g) {
+      var name = g[0] === 'CNOT' ? 'CNOT' : g[0] + SUB[g[1]];
+      button(row, name, name).addEventListener('click', function () { if (G.length < QG_MAX) { G.push({ k: g[0], q: g[1] }); counts = [0, 0, 0, 0]; shots = 0; draw(); } });
+    });
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var undo = button(row2, '撤销一个门', 'Undo one gate'), clear = button(row2, '清空电路', 'Clear the circuit'), meas = button(row2, '测量 100 次', 'Measure 100 times');
+    var out = readout(box);
+    function state() { var c = [[1, 0], [0, 0], [0, 0], [0, 0]]; G.forEach(function (g) { c = qgApply(c, g); }); return c; }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, narrow = w < 900, c = state(), i;
+      var P = c.map(function (z) { return z[0] * z[0] + z[1] * z[1]; });
+      var det = Math.hypot(c[0][0] * c[3][0] - c[0][1] * c[3][1] - c[1][0] * c[2][0] + c[1][1] * c[2][1], c[0][0] * c[3][1] + c[0][1] * c[3][0] - c[1][0] * c[2][1] - c[1][1] * c[2][0]);
+      var b0 = qgBloch(c, 0), b1 = qgBloch(c, 1), L0 = Math.sqrt(vdot(b0, b0)), L1 = Math.sqrt(vdot(b1, b1));
+      ctx.clearRect(0, 0, w, h);
+      // the circuit
+      var cw = phone ? w : w * 0.57, ch = phone ? 200 : h, RB = phone ? 22 : 30, y0 = ch * 0.33 + 6, y1 = ch * 0.73 + 6, xg0 = 78, xEnd = cw - 2 * RB - 18, stepx = Math.min(40, (xEnd - xg0 - 16) / QG_MAX);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      var longT = tr('电路：时间从左到右；右端的小球是每个 qubit 单独看的 Bloch 矢量', 'The circuit: time runs left to right; the small spheres show the Bloch vector of each qubit by itself');
+      put(ctx, narrow || ctx.measureText(longT).width > cw - 28 ? tr('电路：时间从左到右', 'The circuit: time runs left to right') : longT, 8, 16, w);
+      font(ctx, 13, true); ctx.fillStyle = css('--ink');
+      ctx.fillText('q₀ |0⟩', 10, y0 + 4); ctx.fillText('q₁ |0⟩', 10, y1 + 4);
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.2;
+      [y0, y1].forEach(function (y) { ctx.beginPath(); ctx.moveTo(xg0 - 14, y); ctx.lineTo(xEnd, y); ctx.stroke(); });
+      G.forEach(function (g, k) {
+        var x = xg0 + 12 + k * stepx, y = g.q === 0 ? y0 : y1, s = Math.min(26, stepx - 4);
+        if (g.k === 'CNOT') {
+          ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1 + Math.min(9, stepx / 2 - 1.5)); ctx.stroke();
+          ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(x, y0, 4.5, 0, 7); ctx.fill();
+          var rc = Math.min(9, stepx / 2 - 1.5);
+          ctx.beginPath(); ctx.arc(x, y1, rc, 0, 7); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(x - rc, y1); ctx.lineTo(x + rc, y1); ctx.stroke();
+        } else {
+          ctx.fillStyle = css('--surface'); ctx.fillRect(x - s / 2, y - 13, s, 26);
+          ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.4; ctx.strokeRect(x - s / 2, y - 13, s, 26);
+          font(ctx, 13, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'center'; ctx.fillText(g.k, x, y + 5);
+        }
+      });
+      [[b0, y0, L0], [b1, y1, L1]].forEach(function (q) {
+        var bx = cw - RB - 8, R = RB, tip = bproj(bx, q[1], R, q[0]);
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(bx, q[1], R, 0, 7); ctx.stroke();
+        ctx.beginPath(); ctx.ellipse(bx, q[1], R, R * Math.sin(B_EL), 0, 0, 7); ctx.stroke();
+        if (q[2] > 0.02) { ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2.2; arrowTo(ctx, bx, q[1], tip[0], tip[1], 7); }
+        else { ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(bx, q[1], 3, 0, 7); ctx.fill(); }
+      });
+      // the four amplitudes as discs with a phase hand
+      var ax0 = phone ? 0 : cw + 6, aw = w - ax0, Rd = Math.min(38, aw / 8 - 6), cy = phone ? ch + 62 : h * 0.40;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, narrow ? tr('四个振幅：圆的大小是 |c|，指针是相位', 'Amplitudes: size is |c|, the hand is the phase') : tr('四个振幅：实心圆的半径是 |c|，指针的方向是相位', 'The four amplitudes: the radius of the disc is |c|, the hand shows the phase'), ax0 + 6, phone ? ch + 14 : 16, w);
+      var two = phone && c.some(function (z) { return Math.abs(z[0]) > 5e-7 && Math.abs(z[1]) > 5e-7; }), dy2 = two ? 16 : 0;   // a narrow column: real and imaginary part on two lines
+      for (i = 0; i < 4; i++) {
+        var cx = ax0 + aw * (i + 0.5) / 4, mod = Math.sqrt(P[i]), ph = Math.atan2(c[i][1], c[i][0]);
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(cx, cy, Rd, 0, 7); ctx.stroke();
+        if (mod > 1e-6) {
+          ctx.globalAlpha = 0.28; ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(cx, cy, Rd * mod, 0, 7); ctx.fill(); ctx.globalAlpha = 1;
+          ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, Rd * mod, 0, 7); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Rd * mod * Math.cos(ph), cy - Rd * mod * Math.sin(ph)); ctx.stroke();
+        }
+        font(ctx, 12, true); ctx.textAlign = 'center'; ctx.fillStyle = css('--ink');
+        put(ctx, '|' + (i >> 1) + (i & 1) + '⟩', cx, cy + Rd + 18, w);
+        var cplx = Math.abs(c[i][0]) > 5e-7 && Math.abs(c[i][1]) > 5e-7;
+        ctx.fillStyle = css('--qu');
+        if (two && cplx) { put(ctx, qgAmp([c[i][0], 0], 3), cx, cy + Rd + 34, w); put(ctx, qgAmp([0, c[i][1]], 3), cx, cy + Rd + 50, w); }
+        else put(ctx, qgAmp(c[i], cplx ? 2 : 3), cx, cy + Rd + 34, w);
+        ctx.fillStyle = css('--ink-2'); put(ctx, 'P ' + fmt(P[i], 3), cx, cy + Rd + 50 + dy2, w);
+        if (shots) put(ctx, counts[i] + '/' + shots, cx, cy + Rd + 66 + dy2, w);
+      }
+      var seq = G.map(function (g) { return g.k === 'CNOT' ? 'CNOT' : g.k + SUB[g.q]; }).join(' ');
+      cv.cv.setAttribute('aria-label', tr('两个 qubit 的电路：', 'A circuit on two qubits: ') + (seq || tr('空', 'empty')));
+      setRead(out, [
+        tr('电路：', 'Circuit: ') + (seq || tr('（空）', '(empty)')) + tr(' · ' + G.length + ' 个门，最多 ' + QG_MAX + ' 个', ' · ' + G.length + ' gates, at most ' + QG_MAX),
+        [0, 1, 2, 3].map(function (k) { return '|' + (k >> 1) + (k & 1) + '⟩ ' + qgAmp(c[k], 4); }).join(' · '),
+        tr('概率：', 'Probabilities: ') + [0, 1, 2, 3].map(function (k) { return '' + (k >> 1) + (k & 1) + ' → ' + fmt(P[k], 4); }).join(' · '),
+        '|c₀₀·c₁₁ − c₀₁·c₁₀| = ' + fmt(det, 4) + (det < 1e-6 ? tr('：乘积态，q₀ 是 ', ': a product state, q₀ is ') + qgName(b0) + tr('，q₁ 是 ', ', q₁ is ') + qgName(b1) : tr('：纠缠态', ': an entangled state')),
+        tr('Bloch 矢量的长度：q₀ ', 'Length of the Bloch vector: q₀ ') + fmt(L0, 4) + ' · q₁ ' + fmt(L1, 4),
+        shots ? tr('测了 ' + shots + ' 次：', 'Measured ' + shots + ' times: ') + [0, 1, 2, 3].map(function (k) { return '' + (k >> 1) + (k & 1) + ': ' + counts[k]; }).join(' · ') : tr('还没有测量', 'No measurement yet')
+      ]);
+    }
+    undo.addEventListener('click', function () { G.pop(); counts = [0, 0, 0, 0]; shots = 0; draw(); });
+    clear.addEventListener('click', function () { G = []; counts = [0, 0, 0, 0]; shots = 0; draw(); });
+    meas.addEventListener('click', function () {
+      var c = state(), k, u, i, acc;
+      for (k = 0; k < 100; k++) {
+        u = Math.random(); acc = 0;
+        for (i = 0; i < 4; i++) { acc += c[i][0] * c[i][0] + c[i][1] * c[i][1]; if (u < acc || i === 3) { counts[i]++; break; } }
+      }
+      shots += 100; draw();
+    });
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 26. Grover's search as a rotation. N = 2ⁿ items, t of them marked, sin θ = √(t/N). After k iterations
+   *     the state makes the angle (2k + 1)·θ with the direction of “the rest”:
+   *       each marked item has the amplitude sin((2k + 1)θ)/√t, every other one cos((2k + 1)θ)/√(N − t),
+   *       P(found) = sin²((2k + 1)θ), best k = ⌊π/(4θ)⌋        (Boyer, Brassard, Høyer, Tapp 1996)
+   * ------------------------------------------------------------------------------------- */
+  function grover(box) {
+    var cv = makeCanvas(box, 0.44, 340, 640), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sn = slider(row, 'qubit 数 n', 'Qubits n', 2, 10, 1, 6);
+    var st = select(row, '符合要求的项数 t', 'Marked items t', [{ value: '1', label: '1' }, { value: '2', label: '2' }, { value: '4', label: '4' }, { value: 'q', label: 'N/4' }, { value: 'h', label: 'N/2' }], '1');
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var step = button(row2, '做一次迭代', 'One iteration'), play = button(row2, '▶ 播放 / 暂停', '▶ Play / pause'), reset = button(row2, '回到开头', 'Back to the start');
+    var out = readout(box);
+    var S = { k: 0, playing: false, acc: 0 };
+    function par() {
+      var N = Math.pow(2, sn.v), v = st.value, t = v === 'q' ? N / 4 : v === 'h' ? N / 2 : Math.min(Number(v), N / 2);
+      var th = Math.asin(Math.sqrt(t / N));
+      return { N: N, t: t, th: th, kopt: Math.floor(Math.PI / (4 * th) + 1e-9) };
+    }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, p = par(), al = (2 * S.k + 1) * p.th, i;
+      var am = Math.sin(al) / Math.sqrt(p.t), ao = Math.cos(al) / Math.sqrt(p.N - p.t), mean = (p.t * am + (p.N - p.t) * ao) / p.N, prob = Math.sin(al) * Math.sin(al);
+      sn.out.textContent = sn.v + ' (N = ' + p.N + ')';
+      ctx.clearRect(0, 0, w, h);
+      // the rotation
+      var lw = phone ? w : w * 0.42, lh = phone ? 270 : h, R = Math.min(lw / 2 - 40, lh / 2 - 46), cx = lw / 2, cy = lh / 2 + 12;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('态在「其余」与「要找的」张成的平面里转动', 'The state turns in the plane of |r⟩ and |w⟩') : tr('态在「其余」与「要找的」两个方向张成的平面里转动', 'The state turns in the plane of “the rest” and “the items sought”'), 8, 16, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - R - 10, cy); ctx.lineTo(cx + R + 10, cy); ctx.moveTo(cx, cy + R + 10); ctx.lineTo(cx, cy - R - 10); ctx.stroke();
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right'; put(ctx, tr('其余 |r⟩', 'the rest |r⟩'), cx + R - 8, cy + 16, w, true);
+      ctx.textAlign = 'center'; put(ctx, tr('要找的 |w⟩', 'sought |w⟩'), cx, cy - R - 14, w);
+      ctx.setLineDash([4, 4]); ctx.strokeStyle = css('--ink-2'); ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + R * Math.cos(p.th), cy - R * Math.sin(p.th)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.globalAlpha = 0.3; ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.2;
+      for (i = Math.max(0, S.k - 12); i < S.k; i++) { var a0 = (2 * i + 1) * p.th; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + R * Math.cos(a0), cy - R * Math.sin(a0)); ctx.stroke(); }
+      ctx.globalAlpha = 1; ctx.lineWidth = 2.6; arrowTo(ctx, cx, cy, cx + R * Math.cos(al), cy - R * Math.sin(al), 10);
+      ctx.setLineDash([2, 3]); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx + R * Math.cos(al), cy - R * Math.sin(al)); ctx.lineTo(cx, cy - R * Math.sin(al)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(cx, cy - R * Math.sin(al), 3.5, 0, 7); ctx.fill();
+      // the amplitudes of up to 64 items
+      var rx0 = (phone ? 0 : lw) + 44, rx1 = w - 14, by0 = phone ? lh + 34 : 44, by1 = phone ? lh + 170 : h * 0.47, nb = Math.min(p.N, 64), gap = p.N / p.t, off = gap > 64 ? 42 : Math.floor(gap * 0.66);
+      var amax = Math.max(1 / Math.sqrt(p.t), 0.26), BY = function (a) { return (by0 + by1) / 2 - a / amax * (by1 - by0) / 2 * 0.92; }, bw = (rx1 - rx0) / nb;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, p.N > 64 ? tr('振幅：' + p.N + ' 项里的 64 项；虚线是平均值', 'Amplitudes: 64 of the ' + p.N + ' items; dashed line: the mean') : tr('全部 ' + p.N + ' 项的振幅；虚线是平均值', 'Amplitudes of all ' + p.N + ' items; dashed line: the mean'), rx0 - 38, by0 - 12, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(rx0, BY(0)); ctx.lineTo(rx1, BY(0)); ctx.moveTo(rx0, by0); ctx.lineTo(rx0, by1); ctx.stroke();
+      ctx.textAlign = 'right'; ctx.fillText('0', rx0 - 5, BY(0) + 4); ctx.fillText(num(amax, 2), rx0 - 5, BY(amax) + 8); ctx.fillText(num(-amax, 2), rx0 - 5, BY(-amax));
+      for (i = 0; i < nb; i++) {
+        var marked = gap > 64 ? i === off : i % gap === off;
+        var a = marked ? am : ao, yb = BY(a), yz = BY(0);
+        ctx.fillStyle = marked ? css('--qu') : css('--ink-3');
+        ctx.fillRect(rx0 + i * bw + 0.5, Math.min(yb, yz), Math.max(1, bw - 1), Math.max(1, Math.abs(yb - yz)));
+      }
+      ctx.setLineDash([5, 4]); ctx.strokeStyle = css('--ink'); ctx.beginPath(); ctx.moveTo(rx0, BY(mean)); ctx.lineTo(rx1, BY(mean)); ctx.stroke(); ctx.setLineDash([]);
+      // the probability against the number of iterations
+      var py0 = h - 40, py1 = phone ? lh + 216 : h * 0.47 + 50, kmax = Math.max(2 * p.kopt + 2, S.k + 1, 6);
+      var PX = function (k) { return rx0 + k / kmax * (rx1 - rx0 - 6); }, PY = function (v) { return py0 - v * (py0 - py1); };
+      axes(ctx, rx0, py0, rx1, py1);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('找到的概率 sin²((2k + 1)θ)', 'Probability of finding it, sin²((2k + 1)θ)'), rx0 - 38, py1 - 10, w);
+      ctx.textAlign = 'right'; ctx.fillText('0', rx0 - 5, PY(0) + 4); ctx.fillText('1', rx0 - 5, PY(1) + 4);
+      ctx.textAlign = 'center';
+      [0, p.kopt, kmax].forEach(function (k, j) { if (j === 1 && (k === 0 || k === kmax)) return; ctx.fillText(String(k), PX(k), py0 + 14); });
+      put(ctx, tr('迭代次数 k', 'iterations k'), (rx0 + rx1) / 2 + 30, py0 + 30, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(PX(p.kopt), py0); ctx.lineTo(PX(p.kopt), py1); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.2; ctx.beginPath();
+      for (i = 0; i <= kmax; i++) { var v = Math.pow(Math.sin((2 * i + 1) * p.th), 2); if (i) ctx.lineTo(PX(i), PY(v)); else ctx.moveTo(PX(i), PY(v)); }
+      ctx.stroke();
+      if (kmax <= 60) { ctx.fillStyle = css('--ink-2'); for (i = 0; i <= kmax; i++) { ctx.beginPath(); ctx.arc(PX(i), PY(Math.pow(Math.sin((2 * i + 1) * p.th), 2)), 2, 0, 7); ctx.fill(); } }
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(PX(S.k), PY(prob), 5, 0, 7); ctx.fill();
+      cv.cv.setAttribute('aria-label', tr('Grover 搜索：N = ', 'Grover search: N = ') + p.N + ', t = ' + p.t + ', k = ' + S.k + ', P = ' + fmt(prob, 4));
+      setRead(out, [
+        'N = ' + p.N + ' · t = ' + p.t + ' · sin θ = √(t/N) = ' + fmt(Math.sin(p.th), 4) + ' · θ = ' + fmt(p.th / D2R, 4) + '°',
+        'k = ' + S.k + tr('：转到 (2k + 1)θ = ', ': turned to (2k + 1)θ = ') + fmt(al / D2R, 2) + tr('° · 找到的概率 ', '° · probability of finding it ') + fmt(prob, 4),
+        tr('要找的每项的振幅 ', 'Amplitude of each item sought ') + (am >= 0 ? '+' : '') + num(am, 4) + tr(' · 其余每项 ', ' · of each other item ') + (ao >= 0 ? '+' : '') + num(ao, 4) + tr(' · 平均值 ', ' · mean ') + (mean >= 0 ? '+' : '') + num(mean, 4),
+        tr('最好停在 ⌊π/(4θ)⌋ = ', 'Best to stop at ⌊π/(4θ)⌋ = ') + p.kopt + tr(' 次，那时的概率 ', (p.kopt === 1 ? ' iteration' : ' iterations') + ', where the probability is ') + fmt(Math.pow(Math.sin((2 * p.kopt + 1) * p.th), 2), 4) + ' · (π/4)·√(N/t) = ' + fmt(Math.PI / 4 * Math.sqrt(p.N / p.t), 2),
+        tr('经典逐个去试：平均 (N + 1)/(t + 1) = ', 'Classical trial one by one: (N + 1)/(t + 1) = ') + fmt((p.N + 1) / (p.t + 1), 1) + tr(' 次', ' queries on average')
+      ]);
+    }
+    function tick(dt) {
+      if (!S.playing) return;
+      S.acc += dt;
+      if (S.acc >= 0.7) { S.acc = 0; S.k += 1; if (S.k >= 2 * par().kopt + 2) S.playing = false; }
+    }
+    function restart() { S.k = 0; S.playing = false; S.acc = 0; draw(); }
+    sn.input.addEventListener('input', restart); st.addEventListener('change', restart); reset.addEventListener('click', restart);
+    step.addEventListener('click', function () { S.playing = false; S.k += 1; draw(); });
+    play.addEventListener('click', function () {
+      if (reduceMotion) { S.k += 1; draw(); return; }
+      S.playing = !S.playing; S.acc = 0; life.kick();
+    });
+    var life = lifecycle(box, cv, draw, tick);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 27. Period finding, the quantum half of Shor's algorithm. First register: t qubits, M = 2^t values of x.
+   *     State (1/√M) Σ_x |x⟩|a^x mod N⟩; the x with one value of a^x mod N form a comb x₀, x₀ + r, …
+   *     with L = ⌈(M − x₀)/r⌉ teeth. After the quantum Fourier transform
+   *       P(y) = (1/M²) · Σ_{x₀ = 0}^{r − 1} sin²(π·L·r·y/M) / sin²(π·r·y/M)        (L² where the denominator is 0)
+   *     The measured y/M is close to k/r; the last convergent of its continued fraction with a
+   *     denominator below N is the guess for k/r.
+   * ------------------------------------------------------------------------------------- */
+  function pfGcd(a, b) { while (b) { var q = a % b; a = b; b = q; } return a; }
+  function pfPow(a, e, n) { var r = 1, i; for (i = 0; i < e; i++) r = r * a % n; return r; }
+  function pfOrder(a, n) { var r = 1, v = a % n; while (v !== 1) { v = v * a % n; r++; } return r; }
+  function pfGuess(y, M, n) {                     // → [numerator, denominator]
+    var nu = y, den = M, h0 = 0, h1 = 1, k0 = 1, k1 = 0, best = [0, 1], a, t;
+    while (den) {
+      a = Math.floor(nu / den);
+      t = a * h1 + h0; h0 = h1; h1 = t;
+      t = a * k1 + k0; k0 = k1; k1 = t;
+      if (k1 < n) best = [h1, k1];
+      t = nu - a * den; nu = den; den = t;
+    }
+    return best;
+  }
+  function pfComb(y, M, r, x0) {                  // P(y | first tooth x₀), normalised over y
+    var L = Math.ceil((M - x0) / r), s = Math.sin(Math.PI * r * y / M), u = Math.sin(Math.PI * L * r * y / M);
+    return (Math.abs(s) < 1e-9 ? L * L : u * u / (s * s)) / (M * L);
+  }
+  function period(box) {
+    var cv = makeCanvas(box, 0.5, 360, 440), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sN = select(row, '要分解的 N', 'Number to factor N', [{ value: '15', label: '15' }, { value: '21', label: '21' }, { value: '35', label: '35' }], '15');
+    var sa = slider(row, '底 a', 'Base a', 0, 6, 1, 2);
+    var stb = slider(row, '第一个寄存器的位数 t', 'First-register qubits t', 3, 11, 1, 8);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var meas = button(row2, '测量一次', 'Measure once'), clr = button(row2, '清零', 'Reset');
+    var out = readout(box);
+    var S = { x0: 2, y: -1, runs: 0, lcm: 1, key: '', P: null, one: 0 };
+    function bases(N) { var b = [], a; for (a = 2; a < N; a++) if (pfGcd(a, N) === 1) b.push(a); return b; }
+    function par() {
+      var N = Number(sN.value), bs = bases(N), a = bs[Math.min(sa.v, bs.length - 1)], t = stb.v, M = Math.pow(2, t), r = pfOrder(a, N), key = N + ',' + a + ',' + t, y, x0;
+      if (key !== S.key) {
+        S.key = key; S.P = new Float64Array(M); S.one = 0;
+        for (y = 0; y < M; y++) { var s = 0; for (x0 = 0; x0 < r; x0++) s += pfComb(y, M, r, x0) * Math.ceil((M - x0) / r) / M; S.P[y] = s; if (pfGuess(y, M, N)[1] === r) S.one += s; }
+      }
+      return { N: N, a: a, t: t, M: M, r: r };
+    }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, narrow = w < 780, p = par(), i, x;
+      sa.out.textContent = String(p.a); stb.out.textContent = p.t + ' (M = ' + p.M + ')';
+      ctx.clearRect(0, 0, w, h);
+      var x0p = 44, x1p = w - 14, ty1 = 34, ty0 = h * 0.42, nx = Math.min(p.M, phone ? 32 : 48), val = pfPow(p.a, S.x0 % p.r, p.N);
+      // top: a^x mod N
+      var TX = function (xx) { return x0p + 8 + xx / (nx - 1 || 1) * (x1p - x0p - 16); }, TY = function (v) { return ty0 - v / p.N * (ty0 - ty1); };
+      axes(ctx, x0p, ty0, x1p, ty1);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, narrow ? tr(p.a + '^x mod ' + p.N + '；彩色：值为 ' + val + ' 的 x', p.a + '^x mod ' + p.N + '; colour: the x with value ' + val) : tr(p.a + '^x mod ' + p.N + '（前 ' + nx + ' 个 x）；彩色的是函数值等于 ' + val + ' 的那些 x：一把齿距 r = ' + p.r + ' 的梳子', p.a + '^x mod ' + p.N + ' (the first ' + nx + ' values of x); in colour, the x where the function equals ' + val + ': a comb of spacing r = ' + p.r), 8, 16, w);
+      ctx.textAlign = 'right'; ctx.fillText('0', x0p - 5, TY(0) + 4); ctx.fillText(String(p.N), x0p - 5, TY(p.N) + 8);
+      ctx.textAlign = 'center';
+      for (x = 0; x < nx; x++) {
+        var fv = pfPow(p.a, x % p.r, p.N), on = fv === val;
+        ctx.strokeStyle = on ? css('--qu') : css('--ink-3'); ctx.fillStyle = ctx.strokeStyle; ctx.lineWidth = on ? 2 : 1;
+        ctx.beginPath(); ctx.moveTo(TX(x), ty0); ctx.lineTo(TX(x), TY(fv)); ctx.stroke();
+        ctx.beginPath(); ctx.arc(TX(x), TY(fv), on ? 3.5 : 2.2, 0, 7); ctx.fill();
+        if (x % (nx > 32 ? 8 : 4) === 0) { ctx.fillStyle = css('--ink-2'); ctx.fillText(String(x), TX(x), ty0 + 13); }
+      }
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right'; put(ctx, 'x', x1p, ty0 + 13, w);
+      // bottom: P(y)
+      var by1 = h * 0.42 + 56, by0 = h - 34, pmax = 0;
+      for (i = 0; i < p.M; i++) if (S.P[i] > pmax) pmax = S.P[i];
+      var BX = function (y) { return x0p + 4 + y / p.M * (x1p - x0p - 8); }, BYp = function (v) { return by0 - v / pmax * (by0 - by1) * 0.94; };
+      axes(ctx, x0p, by0, x1p, by1);
+      ctx.textAlign = 'left';
+      put(ctx, narrow ? tr('量子 Fourier 变换之后 P(y)', 'P(y) after the quantum Fourier transform') : tr('量子 Fourier 变换之后测得 y 的概率 P(y)；刻度是 M/r 的整数倍', 'Probability P(y) of measuring y after the quantum Fourier transform; the ticks are the whole multiples of M/r'), 8, by1 - 12, w);
+      ctx.textAlign = 'right'; ctx.fillText('0', x0p - 5, BYp(0) + 4); ctx.fillText(fmt(pmax, 2), x0p - 5, BYp(pmax) + 8);
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = Math.max(1, Math.min(3, (x1p - x0p) / p.M * 0.6)); ctx.beginPath();
+      for (i = 0; i < p.M; i++) if (S.P[i] > pmax * 0.004) { ctx.moveTo(BX(i), by0); ctx.lineTo(BX(i), BYp(S.P[i])); }
+      ctx.stroke();
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      for (i = 0; i < p.r; i++) {
+        var yk = i * p.M / p.r;
+        ctx.fillRect(BX(yk) - 0.5, by0, 1, 5);
+        if (p.r <= (phone ? 4 : 8) || i % Math.ceil(p.r / (phone ? 4 : 8)) === 0) ctx.fillText(yk === Math.round(yk) ? String(yk) : fmt(yk, 1), BX(yk), by0 + 17);
+      }
+      ctx.textAlign = 'right'; put(ctx, 'y', x1p, by0 + 30, w);
+      if (S.y >= 0) {
+        ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2.4; ctx.beginPath(); ctx.moveTo(BX(S.y), by0); ctx.lineTo(BX(S.y), BYp(S.P[S.y])); ctx.stroke();
+        ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(BX(S.y), BYp(S.P[S.y]), 4.5, 0, 7); ctx.fill();
+        font(ctx, 12, true); ctx.textAlign = 'center'; put(ctx, 'y = ' + S.y, BX(S.y), BYp(S.P[S.y]) - 8, w, true);
+      }
+      cv.cv.setAttribute('aria-label', tr('找周期：N = ', 'Period finding: N = ') + p.N + ', a = ' + p.a + ', t = ' + p.t + ', r = ' + p.r);
+      var seq = []; for (i = 0; i < Math.min(2 * p.r, 10); i++) seq.push(pfPow(p.a, i % p.r, p.N));
+      var top = []; for (i = 0; i < p.M; i++) top.push(i);
+      top.sort(function (u, v) { return S.P[v] - S.P[u] || u - v; }); top = top.slice(0, Math.min(p.r, 6)).filter(function (y) { return S.P[y] > 1e-3; }).sort(function (u, v) { return u - v; });
+      var rows = [
+        'N = ' + p.N + ', a = ' + p.a + ': ' + p.a + '^x mod ' + p.N + ' = ' + seq.join(', ') + ', …' + tr(' · 周期 r = ', ' · period r = ') + p.r,
+        't = ' + p.t + ': M = 2^t = ' + p.M + ' · M/r = ' + (p.M % p.r ? fmt(p.M / p.r, 2) : String(p.M / p.r)) + ' · N² = ' + p.N * p.N + (p.M >= p.N * p.N ? tr('，M 够大', ', M is large enough') : tr('，M 太小', ', M is too small')),
+        tr('最可能的 y：', 'Most likely y: ') + top.map(function (y) { return y + ' (' + fmt(S.P[y], 4) + ')'; }).join(' · '),
+        tr('测一次就由连分数得到分母 r 的概率 ', 'Probability that one measurement gives the denominator r by continued fractions: ') + fmt(S.one, 4)
+      ];
+      if (S.y >= 0) {
+        var g = pfGuess(S.y, p.M, p.N), ok = pfPow(p.a, g[1], p.N) === 1, line = 'y = ' + S.y + ': y/M = ' + fmt(S.y / p.M, 6) + ' ≈ ' + g[0] + '/' + g[1] + ' · ' + p.a + '^' + g[1] + ' mod ' + p.N + ' = ' + pfPow(p.a, g[1], p.N);
+        if (!ok) line += tr('，不是 1：分母不是周期，再测一次', ', not 1: the denominator is not the period, measure again');
+        else if (g[1] % 2) line += tr('：周期是奇数，换一个 a', ': the period is odd, take another a');
+        else {
+          var hf = pfPow(p.a, g[1] / 2, p.N), f1 = pfGcd(hf + p.N - 1, p.N), f2 = pfGcd(hf + 1, p.N);
+          line += ' · ' + p.a + '^' + g[1] / 2 + ' mod ' + p.N + ' = ' + hf + ' · gcd(' + (hf - 1) + ', ' + p.N + ') = ' + f1 + ' · gcd(' + (hf + 1) + ', ' + p.N + ') = ' + f2 + (f1 > 1 && f1 < p.N ? ' · ' + p.N + ' = ' + f1 + ' × ' + f2 : tr('：这个 a 拆不出因数，换一个 a', ': this a gives no factor, take another a'));
+        }
+        rows.push(line);
+        rows.push(tr('已测 ' + S.runs + ' 次 · 各次分母的最小公倍数 = ', 'Measured ' + (S.runs === 1 ? 'once' : S.runs + ' times') + ' · least common multiple of the denominators = ') + S.lcm + (S.lcm >= p.N ? tr('，不小于 N：周期一定小于 N，所以至少有一次的分母是错的，按「清零」重来', ', which is not below N: the period is always below N, so at least one denominator was wrong; press Reset and start again') : ' · ' + p.a + '^' + S.lcm + ' mod ' + p.N + ' = ' + pfPow(p.a, S.lcm % p.r, p.N)));
+      } else rows.push(tr('还没有测量', 'No measurement yet'));
+      setRead(out, rows);
+    }
+    function restart() { S.y = -1; S.runs = 0; S.lcm = 1; S.x0 = 2; draw(); }
+    sN.addEventListener('change', function () {          // each N starts from the settings Lab B uses for it
+      var N = Number(sN.value);
+      sa.input.max = String(bases(N).length - 1); sa.input.value = N === 15 ? '2' : '0'; stb.input.value = N === 15 ? '8' : N === 21 ? '9' : '11';
+      restart();
+    });
+    sa.input.addEventListener('input', restart); stb.input.addEventListener('input', restart); clr.addEventListener('click', restart);
+    meas.addEventListener('click', function () {
+      var p = par(), xr = Math.floor(Math.random() * p.M), x0 = xr % p.r, u = Math.random(), acc = 0, y;
+      for (y = 0; y < p.M; y++) { acc += pfComb(y, p.M, p.r, x0); if (u < acc) break; }
+      S.x0 = x0; S.y = Math.min(y, p.M - 1); S.runs += 1;
+      var d = pfGuess(S.y, p.M, p.N)[1]; if (S.lcm < p.N) S.lcm = S.lcm / pfGcd(S.lcm, d) * d;
+      draw();
+    });
+    lifecycle(box, cv, draw);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr, gates: gates, grover: grover, period: period };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
