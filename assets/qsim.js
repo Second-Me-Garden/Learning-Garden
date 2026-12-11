@@ -1936,7 +1936,320 @@
     lifecycle(box, cv, draw);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway };
+  /* ---------------------------------------------------------------------------------------
+   * 19–21. Entangled pairs. Two spins measured along directions in the x–z plane, at angles a and b from z.
+   *     Singlet:      P(opposite results) = cos²(θ/2), θ = b − a, so E(a, b) = −cos θ.
+   *     Local model:  each pair carries a hidden angle λ, uniform on the circle; A = sign cos(a − λ) and
+   *                   B = −sign cos(b − λ), so E = −1 + θ/90° for 0 ≤ θ ≤ 180° (the simple model of
+   *                   Aspect, arXiv:quant-ph/0402001, Section 3.2).
+   *     Mixture:      half the pairs |↑↓⟩ and half |↓↑⟩ along z, so E = −cos a · cos b.
+   *     CHSH:         S = E(a,b) − E(a,b′) + E(a′,b) + E(a′,b′); |S| ≤ 2 for local hidden variables and
+   *                   |S| ≤ 2√2 in quantum mechanics (Clauser, Horne, Shimony and Holt 1969; Tsirelson 1980).
+   *     Counts are drawn with Math.random(); an E estimated from n pairs has the error √((1 − E²)/n).
+   * ------------------------------------------------------------------------------------- */
+  var EPR_SRC = [{ value: 's', zh: '单态（纠缠）', en: 'singlet (entangled)' }, { value: 'l', zh: '局域模型（隐藏角度 λ）', en: 'local model (hidden angle λ)' },
+    { value: 'm', zh: '混合（一半 |↑↓⟩、一半 |↓↑⟩）', en: 'mixture (half |↑↓⟩, half |↓↑⟩)' }];
+  function fold180(d) { d = Math.abs(d) % 360; return d > 180 ? 360 - d : d; }            // the angle between two directions, 0 to 180
+  function eprE(src, a, b) {
+    return src === 's' ? -Math.cos((b - a) * D2R) : src === 'l' ? -1 + fold180(b - a) / 90 : -Math.cos(a * D2R) * Math.cos(b * D2R);
+  }
+  function eprPair(src, a, b) {                   // the two results of one pair, each +1 or −1
+    var A, B;
+    if (src === 's') { A = Math.random() < 0.5 ? 1 : -1; B = Math.random() < Math.pow(Math.cos((b - a) * D2R / 2), 2) ? -A : A; }
+    else if (src === 'l') { var lam = Math.random() * 360; A = Math.cos((a - lam) * D2R) >= 0 ? 1 : -1; B = Math.cos((b - lam) * D2R) >= 0 ? -1 : 1; }
+    else {
+      var up = Math.random() < 0.5, pa = Math.pow(Math.cos(a * D2R / 2), 2), pb = Math.pow(Math.cos(b * D2R / 2), 2);
+      A = Math.random() < (up ? pa : 1 - pa) ? 1 : -1; B = Math.random() < (up ? 1 - pb : pb) ? 1 : -1;
+    }
+    return [A, B];
+  }
+  function dirTip(cx, cy, R, deg) { return [cx + R * Math.sin(deg * D2R), cy - R * Math.cos(deg * D2R)]; }    // deg from the vertical (z), towards the right (x)
+  function eprDial(ctx, cx, cy, R, deg) {
+    ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
+    ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R); ctx.stroke(); ctx.setLineDash([]);
+    var t = dirTip(cx, cy, R - 3, deg);
+    ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2.2; arrowTo(ctx, cx, cy, t[0], t[1], 9);
+  }
+
+  function eprcorr(box) {
+    var cv = makeCanvas(box, 0.42, 310, 560), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sa = slider(row, 'Alice 的方向 a（°）', 'Alice’s direction a (°)', 0, 180, 5, 0);
+    var sb = slider(row, 'Bob 的方向 b（°）', 'Bob’s direction b (°)', 0, 180, 5, 60);
+    var src = select(row, '源', 'Source', EPR_SRC, 's');
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var send = button(row2, '送 500 对', 'Send 500 pairs');
+    var clr = button(row2, '清零', 'Reset the counts');
+    var out = readout(box);
+    var N = [0, 0, 0, 0];                         // counts of ++, +−, −+, −−
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, a = sa.v, b = sb.v, s = src.value, i;
+      var th = fold180(b - a), E = eprE(s, a, b), tot = N[0] + N[1] + N[2] + N[3];
+      var Em = tot ? (N[0] + N[3] - N[1] - N[2]) / tot : 0, err = tot ? Math.sqrt(Math.max(0, 1 - Em * Em) / tot) : 0;
+      sa.out.textContent = fmt(a, 0) + '°'; sb.out.textContent = fmt(b, 0) + '°';
+      ctx.clearRect(0, 0, w, h);
+      // the bench: a source, two analysers and the table of counts
+      var lw = phone ? w : w * 0.42, R = Math.min(36, lw * 0.12), cy = 34 + R, xa = lw * 0.2, xb = lw * 0.8, xs = lw * 0.5;
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(xa + R, cy); ctx.lineTo(xb - R, cy); ctx.stroke();
+      ctx.fillStyle = css('--surface-2'); ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(xs, cy, 9, 0, 7); ctx.fill(); ctx.stroke();
+      eprDial(ctx, xa, cy, R, a); eprDial(ctx, xb, cy, R, b);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, tr('源', 'source'), xs, cy + 25, w);
+      put(ctx, 'Alice: a = ' + fmt(a, 0) + '°', xa, cy - R - 9, w); put(ctx, 'Bob: b = ' + fmt(b, 0) + '°', xb, cy - R - 9, w);
+      put(ctx, tr('夹角 θ = ', 'angle θ = ') + fmt(th, 0) + '°', xs, cy - R - 9, w);
+      var cw = Math.min(84, lw * 0.26), ch = 34, tx = lw * 0.5 - cw + 22, ty = cy + R + 44;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, 'B = +1', tx + cw / 2, ty - 7, w); put(ctx, 'B = −1', tx + cw * 1.5, ty - 7, w);
+      ctx.textAlign = 'right'; put(ctx, 'A = +1', tx - 7, ty + ch / 2 + 4, w); put(ctx, 'A = −1', tx - 7, ty + ch * 1.5 + 4, w);
+      for (i = 0; i < 4; i++) {
+        var x = tx + (i % 2) * cw, y = ty + (i > 1 ? ch : 0), opp = i === 1 || i === 2;
+        if (tot) { ctx.fillStyle = css(opp ? '--qu' : '--ink-3'); ctx.globalAlpha = 0.75 * N[i] / tot; ctx.fillRect(x + 1, y + 1, cw - 2, ch - 2); ctx.globalAlpha = 1; }
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(x + 1, y + 1, cw - 2, ch - 2);
+        font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'center'; ctx.fillText(String(N[i]), x + cw / 2, y + ch / 2 + 4);
+      }
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, tr('计数：右上和左下两格是「结果相反」', 'Counts: top right and bottom left are “opposite results”'), lw * 0.5, ty + 2 * ch + 20, w);
+      // the plot of E against b
+      var px0 = phone ? 44 : lw + 52, px1 = w - 16, py1 = (phone ? ty + 2 * ch + 78 : 58), py0 = h - 40;
+      var PX = function (deg) { return px0 + deg / 180 * (px1 - px0); }, PY = function (e) { return (py0 + py1) / 2 - e * (py0 - py1) / 2; };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('关联 E 随 Bob 的方向 b 的变化（a 不动）', 'Correlation E against Bob’s direction b (a held fixed)'), px0 - 36, py1 - 30, w);
+      put(ctx, s === 's' ? tr('粗线：单态，E = −cos(b − a)', 'Thick line: singlet, E = −cos(b − a)') : tr('粗线：所选的源 · 细虚线：单态', 'Thick line: the chosen source · thin dashes: the singlet'), px0 - 36, py1 - 15, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(px0, py1); ctx.lineTo(px0, py0); ctx.moveTo(px0, PY(0)); ctx.lineTo(px1, PY(0)); ctx.stroke();
+      font(ctx, 11, true); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      [0, 45, 90, 135, 180].forEach(function (d) { ctx.beginPath(); ctx.moveTo(PX(d), py0); ctx.lineTo(PX(d), py0 + 4); ctx.stroke(); put(ctx, d + '°', PX(d), py0 + 16, w); });
+      ctx.beginPath(); ctx.moveTo(px0, py0); ctx.lineTo(px1, py0); ctx.stroke();
+      put(ctx, 'b', (px0 + px1) / 2 + 24, py0 + 31, w);
+      ctx.textAlign = 'right'; ctx.fillText('+1', px0 - 5, PY(1) + 4); ctx.fillText('0', px0 - 5, PY(0) + 4); ctx.fillText('−1', px0 - 5, PY(-1) + 4);
+      if (s !== 's') {
+        ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.beginPath();
+        for (i = 0; i <= 90; i++) { if (i) ctx.lineTo(PX(i * 2), PY(eprE('s', a, i * 2))); else ctx.moveTo(PX(0), PY(eprE('s', a, 0))); }
+        ctx.stroke(); ctx.setLineDash([]);
+      }
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2.2; ctx.beginPath();
+      for (i = 0; i <= 180; i++) { if (i) ctx.lineTo(PX(i), PY(eprE(s, a, i))); else ctx.moveTo(PX(0), PY(eprE(s, a, 0))); }
+      ctx.stroke();
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(PX(b), py1); ctx.lineTo(PX(b), py0); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(PX(b), PY(E), 5, 0, 7); ctx.fill();
+      if (tot) {
+        ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.4; ctx.beginPath(); ctx.moveTo(PX(b), PY(Math.min(1, Em + err))); ctx.lineTo(PX(b), PY(Math.max(-1, Em - err))); ctx.stroke();
+        ctx.fillStyle = css('--surface'); ctx.beginPath(); ctx.arc(PX(b), PY(Em), 4, 0, 7); ctx.fill(); ctx.stroke();
+      }
+      cv.cv.setAttribute('aria-label', tr('纠缠对的关联：a = ', 'Correlation of an entangled pair: a = ') + fmt(a, 0) + '°, b = ' + fmt(b, 0) + '°, E = ' + num(E, 3));
+      setRead(out, [
+        tr('夹角 θ = ', 'Angle θ = ') + fmt(th, 0) + '°' + tr(' · 所选的源：结果相反的概率 = ', ' · the chosen source: probability of opposite results = ') + fmt((1 - E) / 2, 4) + ', E = ' + num(E, 4),
+        tr('单态的预言：cos²(θ/2) = ', 'Prediction for the singlet: cos²(θ/2) = ') + fmt(Math.pow(Math.cos(th * D2R / 2), 2), 4) + ', E = −cos θ = ' + num(-Math.cos(th * D2R), 4),
+        tot ? 'N₊₊ = ' + N[0] + ', N₊₋ = ' + N[1] + ', N₋₊ = ' + N[2] + ', N₋₋ = ' + N[3] + tr('（共 ', ' (') + tot + tr(' 对）', ' pairs)') : tr('点「送 500 对」看计数', 'Press “Send 500 pairs” to see counts'),
+        tot ? tr('测到的 E = (N₊₊ + N₋₋ − N₊₋ − N₋₊)/N = ', 'Measured E = (N₊₊ + N₋₋ − N₊₋ − N₋₊)/N = ') + num(Em, 4) + ' ± ' + fmt(err, 4) : '',
+        tot ? tr('Alice 得 +1 的比例 = ', 'Share of +1 for Alice = ') + fmt((N[0] + N[1]) / tot, 4) + tr(' · Bob 得 +1 的比例 = ', ' · for Bob = ') + fmt((N[0] + N[2]) / tot, 4) : ''
+      ].filter(function (x) { return x; }));
+    }
+    function changed() { N = [0, 0, 0, 0]; draw(); }
+    [sa.input, sb.input].forEach(function (i) { i.addEventListener('input', changed); });
+    src.addEventListener('change', changed); clr.addEventListener('click', changed);
+    send.addEventListener('click', function () {
+      for (var k = 0; k < 500; k++) { var r = eprPair(src.value, sa.v, sb.v); N[(r[0] > 0 ? 0 : 2) + (r[1] > 0 ? 0 : 1)]++; }
+      draw();
+    });
+    lifecycle(box, cv, draw);
+  }
+
+  function chsh(box) {
+    var cv = makeCanvas(box, 0.38, 320, 376), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sa = slider(row, 'Alice：a（°）', 'Alice: a (°)', 0, 180, 5, 0), sa2 = slider(row, 'Alice：a′（°）', 'Alice: a′ (°)', 0, 180, 5, 90);
+    var sb = slider(row, 'Bob：b（°）', 'Bob: b (°)', 0, 180, 5, 45), sb2 = slider(row, 'Bob：b′（°）', 'Bob: b′ (°)', 0, 180, 5, 135);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var src = select(row2, '源', 'Source', EPR_SRC, 's');
+    var sv = slider(row2, '可见度 v', 'Visibility v', 0.5, 1, 0.01, 1);
+    var se = slider(row2, '探测效率 η', 'Detection efficiency η', 0.6, 1, 0.01, 1);
+    var row3 = el('div', { class: 'qsim-row' }); box.appendChild(row3);
+    var send = button(row3, '每种组合送 1000 对', 'Send 1000 pairs per combination');
+    var clr = button(row3, '清零', 'Reset the counts');
+    var out = readout(box);
+    var C = [[0, 0], [0, 0], [0, 0], [0, 0]];     // per combination (ab, ab′, a′b, a′b′): pairs sent, sum of products
+    var SIGN = [1, -1, 1, 1], R2 = 2 * Math.SQRT2;
+
+    function angs() { return [[sa.v, sb.v], [sa.v, sb2.v], [sa2.v, sb.v], [sa2.v, sb2.v]]; }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, s = src.value, v = sv.v, eta = se.v, A = angs(), i;
+      var E0 = A.map(function (p) { return eprE(s, p[0], p[1]); });
+      var E1 = E0.map(function (e) { return v * eta * eta * e - (1 - eta) * (1 - eta); });
+      var S0 = 0, S1 = 0, Sm = 0, var_ = 0, have = C[0][0] > 0;
+      for (i = 0; i < 4; i++) { S0 += SIGN[i] * E0[i]; S1 += SIGN[i] * E1[i]; }
+      var Em = C.map(function (c) { return c[0] ? c[1] / c[0] : 0; });
+      if (have) for (i = 0; i < 4; i++) { Sm += SIGN[i] * Em[i]; var_ += Math.max(0, 1 - Em[i] * Em[i]) / C[i][0]; }
+      var sig = Math.sqrt(var_);
+      sa.out.textContent = fmt(sa.v, 0) + '°'; sa2.out.textContent = fmt(sa2.v, 0) + '°'; sb.out.textContent = fmt(sb.v, 0) + '°'; sb2.out.textContent = fmt(sb2.v, 0) + '°';
+      sv.out.textContent = fmt(v, 2); se.out.textContent = fmt(eta, 2);
+      ctx.clearRect(0, 0, w, h);
+      // the four directions
+      var FR = phone ? 50 : Math.min(84, h * 0.26), fx = phone ? 40 : w * 0.06 + FR * 0.4, fy = (phone ? 56 : 58) + FR;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('四个方向（从 z 轴量起）', 'The four directions (measured from the z-axis)'), 8, 16, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(fx, fy - FR - 6); ctx.lineTo(fx, fy + FR + 6); ctx.stroke(); ctx.setLineDash([]);
+      [[sa.v, 'a', '--ink'], [sa2.v, 'a′', '--ink'], [sb.v, 'b', '--qu'], [sb2.v, 'b′', '--qu']].forEach(function (d, k) {
+        var t = dirTip(fx, fy, FR, d[0]), l = dirTip(fx, fy, FR + (k > 1 ? 27 : 12), d[0] + (k % 2 ? 6 : -6));   // the labels of Bob sit further out, so equal directions stay readable
+        ctx.strokeStyle = css(d[2]); ctx.lineWidth = 2; arrowTo(ctx, fx, fy, t[0], t[1], 9);
+        font(ctx, 12, true); ctx.fillStyle = css(d[2]); ctx.textAlign = 'center'; put(ctx, d[1], l[0], l[1] + 4, w);
+      });
+      // the table of the four correlations
+      var cw = phone ? 76 : 96, ch = have ? 44 : 34, tx = phone ? w - 2 * cw - 10 : Math.max(fx + FR + 80, w * 0.36), ty = 58;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, (phone ? 'E' : tr('关联 E', 'Correlations E')) + (have ? tr('：上 理论，下 测到', ': theory above, measured below') : phone ? tr('：四种组合的关联', ': the four correlations') : ''), tx + cw, ty - 26, w);
+      font(ctx, 12, true); ctx.fillStyle = css('--qu'); put(ctx, 'b', tx + cw / 2, ty - 7, w); put(ctx, 'b′', tx + cw * 1.5, ty - 7, w);
+      ctx.fillStyle = css('--ink'); ctx.textAlign = 'right'; put(ctx, 'a', tx - 8, ty + ch / 2 + 4, w); put(ctx, 'a′', tx - 8, ty + ch * 1.5 + 4, w);
+      for (i = 0; i < 4; i++) {
+        var x = tx + (i % 2) * cw, y = ty + (i > 1 ? ch : 0);
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(x + 1, y + 1, cw - 2, ch - 2);
+        font(ctx, 12, true); ctx.textAlign = 'center';
+        ctx.fillStyle = css('--qu'); ctx.fillText((SIGN[i] < 0 ? '−(' : '') + num(E1[i], 3) + (SIGN[i] < 0 ? ')' : ''), x + cw / 2, y + (have ? 18 : ch / 2 + 4));
+        if (have) { ctx.fillStyle = css('--ink'); ctx.fillText(num(Em[i], 3), x + cw / 2, y + 35); }
+      }
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      var capY = phone ? fy + FR + 50 : ty + 2 * ch + 18;      // on a phone the caption and the value of S go under the fan and the table
+      put(ctx, phone ? tr('S = 四格相加（a、b′ 那一格先变号）', 'S = the four cells added, the a, b′ cell reversed') : tr('S = 四格相加（a、b′ 那一格先变号）', 'S = the four cells added (the a, b′ cell with its sign reversed)'), phone ? w / 2 : tx + cw, capY, w);
+      var rx = phone ? w / 2 : tx + 2 * cw + (w - tx - 2 * cw) / 2 + 10, ry = phone ? capY + 6 : ty;
+      font(ctx, 17, true); ctx.fillStyle = css('--qu'); ctx.textAlign = 'center'; put(ctx, 'S = ' + num(S1, 3), rx, ry + 26, w);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2');
+      put(ctx, Math.abs(S1) > 2 + 1e-9 ? tr('超过了局域界限 2', 'beyond the local bound of 2') : tr('没有超过局域界限 2', 'not beyond the local bound of 2'), rx, ry + 48, w);
+      if (have) { font(ctx, 13, true); ctx.fillStyle = css('--ink'); put(ctx, tr('测到 ', 'measured ') + num(Sm, 3) + ' ± ' + fmt(sig, 3), rx, ry + 74, w); }
+      // the gauge for S
+      var gx0 = 26, gx1 = w - 26, gy = h - 40, GX = function (q) { return gx0 + (q + 4) / 8 * (gx1 - gx0); };
+      ctx.fillStyle = css('--ink-3'); ctx.globalAlpha = 0.22; ctx.fillRect(GX(-2), gy - 11, GX(2) - GX(-2), 22); ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(gx0, gy); ctx.lineTo(gx1, gy); ctx.stroke();
+      font(ctx, 11, true); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      [-4, -2, 0, 2, 4].forEach(function (q) { ctx.beginPath(); ctx.moveTo(GX(q), gy - 4); ctx.lineTo(GX(q), gy + 4); ctx.stroke(); put(ctx, num(q, 0), GX(q), gy + 26, w); });
+      ctx.strokeStyle = css('--qu'); ctx.setLineDash([3, 3]); [-R2, R2].forEach(function (q) { ctx.beginPath(); ctx.moveTo(GX(q), gy - 15); ctx.lineTo(GX(q), gy + 15); ctx.stroke(); }); ctx.setLineDash([]);
+      ctx.fillStyle = css('--qu'); put(ctx, '−2√2', GX(-R2), gy - 21, w); put(ctx, '+2√2', GX(R2), gy - 21, w);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2');
+      put(ctx, phone ? tr('局域：|S| ≤ 2', 'local: |S| ≤ 2') : tr('局域隐变量：|S| ≤ 2', 'local hidden variables: |S| ≤ 2'), GX(0), gy - 21, w);
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(GX(S1), gy, 6, 0, 7); ctx.fill();
+      if (have) {
+        ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(GX(Sm - sig), gy + 9); ctx.lineTo(GX(Sm + sig), gy + 9); ctx.moveTo(GX(Sm - sig), gy + 5); ctx.lineTo(GX(Sm - sig), gy + 13); ctx.moveTo(GX(Sm + sig), gy + 5); ctx.lineTo(GX(Sm + sig), gy + 13); ctx.stroke();
+        ctx.fillStyle = css('--surface'); ctx.beginPath(); ctx.arc(GX(Sm), gy + 9, 3.6, 0, 7); ctx.fill(); ctx.stroke();
+      }
+      cv.cv.setAttribute('aria-label', tr('CHSH 检验：S = ', 'CHSH test: S = ') + num(S1, 3));
+      var nsd = have && sig > 0 ? (Math.abs(Sm) - 2) / sig : 0;
+      setRead(out, [
+        tr('夹角：(a, b) = ', 'Angles: (a, b) = ') + fmt(fold180(A[0][1] - A[0][0]), 0) + '° · (a, b′) = ' + fmt(fold180(A[1][1] - A[1][0]), 0) + '° · (a′, b) = ' + fmt(fold180(A[2][1] - A[2][0]), 0) + '° · (a′, b′) = ' + fmt(fold180(A[3][1] - A[3][0]), 0) + '°',
+        tr('理想的源：E = ', 'Ideal source: E = ') + E0.map(function (e) { return num(e, 4); }).join(', ') + ' · S = ' + num(S0, 4),
+        tr('算上 v 和 η：S = v·η²·S₀ − 2(1 − η)² = ', 'With v and η: S = v·η²·S₀ − 2(1 − η)² = ') + num(S1, 4) + (Math.abs(S1) > 2 + 1e-9 ? tr(' · |S| 超过 2', ' · |S| exceeds 2') : tr(' · |S| 没有超过 2', ' · |S| does not exceed 2')),
+        tr('CHSH 游戏赢的概率 1/2 + |S|/8 = ', 'Chance of winning the CHSH game, 1/2 + |S|/8 = ') + fmt(0.5 + Math.abs(S1) / 8, 4),
+        have ? tr('测到的 E = ', 'Measured E = ') + Em.map(function (e) { return num(e, 3); }).join(', ') + tr('（每种组合 ', ' (') + C[0][0] + tr(' 对）', ' pairs per combination)') : tr('点「每种组合送 1000 对」看计数', 'Press “Send 1000 pairs per combination” to see counts'),
+        have ? tr('测到的 S = ', 'Measured S = ') + num(Sm, 3) + ' ± ' + fmt(sig, 3) + (nsd >= 2 ? tr(' · 高出界限 ', ' · above the bound by ') + fmt(nsd, 1) + tr(' 个标准差', ' standard deviations') : nsd > 0 ? tr(' · 只高出界限 ', ' · only ') + fmt(nsd, 1) + tr(' 个标准差，可能只是涨落', ' standard deviations above the bound, which may be a fluctuation') : tr(' · 没有超过 2', ' · not beyond 2')) : ''
+      ].filter(function (x) { return x; }));
+    }
+    function changed() { C = [[0, 0], [0, 0], [0, 0], [0, 0]]; draw(); }
+    [sa.input, sa2.input, sb.input, sb2.input, sv.input, se.input].forEach(function (i) { i.addEventListener('input', changed); });
+    src.addEventListener('change', changed); clr.addEventListener('click', changed);
+    send.addEventListener('click', function () {
+      var A = angs(), v = sv.v, eta = se.v;
+      for (var i = 0; i < 4; i++) for (var k = 0; k < 1000; k++) {
+        var r = eprPair(src.value, A[i][0], A[i][1]);
+        if (Math.random() >= v) { r[0] = Math.random() < 0.5 ? 1 : -1; r[1] = Math.random() < 0.5 ? 1 : -1; }   // noise: both results random
+        if (Math.random() >= eta) r[0] = 1;                                                                       // Alice's detector stayed silent: written down as +1
+        if (Math.random() >= eta) r[1] = -1;                                                                      // Bob's detector stayed silent: written down as −1
+        C[i][0]++; C[i][1] += r[0] * r[1];
+      }
+      draw();
+    });
+    lifecycle(box, cv, draw);
+  }
+
+  function mermin(box) {
+    var cv = makeCanvas(box, 0.27, 250, 396), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var src = select(row, '源', 'Source', [{ value: 'q', zh: '量子（单态）', en: 'quantum (singlet)' }, { value: 'c', zh: '指令卡', en: 'instruction cards' }], 'q');
+    var dsel = select(row, '三个方向', 'The three directions', [{ value: '120', label: '0°, 120°, 240°' }, { value: '60', label: '0°, 60°, 120°' }], '120');
+    var sq = slider(row, '指令卡：三个答案全相同的卡片占 q', 'Cards: share q with all three answers alike', 0, 1, 0.05, 0);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var send = button(row2, '送 900 对', 'Send 900 pairs');
+    var clr = button(row2, '清零', 'Reset the counts');
+    var out = readout(box);
+    var G = [];                                   // per (i, j): pairs sent, pairs with opposite results
+    var MIXED = [[1, 1, -1], [1, -1, 1], [-1, 1, 1], [-1, -1, 1], [-1, 1, -1], [1, -1, -1]];
+
+    function reset() { G = []; for (var k = 0; k < 9; k++) G.push([0, 0]); }
+    function dirs() { var d = Number(dsel.value); return [0, d, 2 * d]; }
+    function popp(i, j) {                          // probability of opposite results for Alice's direction i and Bob's j
+      if (src.value === 'q') { var d = dirs(); return Math.pow(Math.cos((d[j] - d[i]) * D2R / 2), 2); }
+      return i === j ? 1 : sq.v + (1 - sq.v) / 3;
+    }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, d = dirs(), i, j, k;
+      var same = 0, diff = 0, nS = 0, oS = 0, nD = 0, oD = 0;
+      for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) { k = 3 * i + j; if (i === j) { same += popp(i, j) / 3; nS += G[k][0]; oS += G[k][1]; } else { diff += popp(i, j) / 6; nD += G[k][0]; oD += G[k][1]; } }
+      var fD = nD ? oD / nD : 0, eD = nD ? Math.sqrt(fD * (1 - fD) / nD) : 0;
+      sq.out.textContent = fmt(sq.v, 2);
+      ctx.clearRect(0, 0, w, h);
+      // the 3 × 3 grid
+      var lw = phone ? w : w * 0.5, cw = Math.min(86, (lw - 96) / 3), ch = phone ? 46 : Math.min(52, (h - 110) / 3), tx = Math.max(84, lw / 2 - cw * 1.5 + 30), ty = 62;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('每一格：结果相反的概率（上）和测到的比例（下）', 'Each cell: probability of opposite results (top), share measured (below)'), 8, 16, w);
+      ctx.textAlign = 'center'; put(ctx, tr('Bob 的方向', 'Bob’s direction'), tx + cw * 1.5, ty - 26, w);
+      font(ctx, 11, true);
+      for (j = 0; j < 3; j++) put(ctx, d[j] + '°', tx + cw * (j + 0.5), ty - 8, w);
+      ctx.textAlign = 'right';
+      for (i = 0; i < 3; i++) put(ctx, d[i] + '°', tx - 8, ty + ch * (i + 0.5) + 4, w);
+      font(ctx, 11); put(ctx, 'Alice', tx - 44, ty + ch * 1.5 + 4, w);
+      for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) {
+        k = 3 * i + j; var x = tx + j * cw, y = ty + i * ch, p = popp(i, j);
+        ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.55 * p; ctx.fillRect(x + 1, y + 1, cw - 2, ch - 2); ctx.globalAlpha = 1;
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(x + 1, y + 1, cw - 2, ch - 2);
+        font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'center';
+        ctx.fillText(fmt(p, 3), x + cw / 2, y + (G[k][0] ? ch / 2 - 3 : ch / 2 + 4));
+        if (G[k][0]) { font(ctx, 11, true); ctx.fillStyle = css('--ink-2'); ctx.fillText(G[k][1] + '/' + G[k][0], x + cw / 2, y + ch / 2 + 13); }
+      }
+      // the two bars
+      var bx0 = phone ? 22 : lw + 40, bx1 = w - 24, by = phone ? ty + 3 * ch + 62 : 92, bh = 20, gap = phone ? 70 : 84;
+      var BX = function (q) { return bx0 + q * (bx1 - bx0); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('结果相反的比例：色条是理论，圆点是测到的', 'Share of opposite results: bar = theory, dot = measured'), bx0, by - 40, w);
+      [[tr('两边方向相同', 'Same direction on both sides'), same, nS ? oS / nS : -1, 0], [tr('两边方向不同', 'Different directions'), diff, nD ? fD : -1, eD]].forEach(function (b, m) {
+        var y = by + m * gap;
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, b[0] + ': ' + fmt(b[1], 4), bx0, y - 8, w);
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(bx0, y, bx1 - bx0, bh);
+        ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.6; ctx.fillRect(bx0, y, BX(b[1]) - bx0, bh); ctx.globalAlpha = 1;
+        if (m === 1) {
+          ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.6; ctx.setLineDash([4, 3]); ctx.beginPath(); ctx.moveTo(BX(1 / 3), y - 2); ctx.lineTo(BX(1 / 3), y + bh + 6); ctx.stroke(); ctx.setLineDash([]);
+          font(ctx, 11); ctx.fillStyle = css('--ink'); ctx.textAlign = 'left'; put(ctx, tr('指令卡至少 1/3', 'cards: at least 1/3'), BX(1 / 3) + 6, y + bh + 17, w);
+        }
+        if (b[2] >= 0) {
+          ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.6;
+          if (b[3]) { ctx.beginPath(); ctx.moveTo(BX(b[2] - b[3]), y + bh / 2); ctx.lineTo(BX(b[2] + b[3]), y + bh / 2); ctx.stroke(); }
+          ctx.fillStyle = css('--surface'); ctx.beginPath(); ctx.arc(BX(b[2]), y + bh / 2, 4.5, 0, 7); ctx.fill(); ctx.stroke();
+        }
+      });
+      font(ctx, 11, true); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, '0', BX(0), by + gap + bh + 17, w); put(ctx, '1', BX(1), by + gap + bh + 17, w);
+      cv.cv.setAttribute('aria-label', tr('三个方向的 Bell 检验：方向不同时相反的概率 ', 'Bell test with three directions: probability of opposite results for different directions ') + fmt(diff, 4));
+      var zD = nD && eD > 0 ? (1 / 3 - fD) / eD : 0;
+      setRead(out, [
+        tr('所选的源：方向相同时相反的概率 = ', 'The chosen source: probability of opposite results, same direction = ') + fmt(same, 4) + tr(' · 方向不同时 = ', ' · different directions = ') + fmt(diff, 4) + tr(' · 九种组合平均 = ', ' · mean of the nine combinations = ') + fmt((3 * same + 6 * diff) / 9, 4),
+        tr('任何指令卡：方向不同时 ≥ 1/3 = 0.3333，九种组合平均 ≥ 5/9 = 0.5556', 'Any instruction cards: at least 1/3 = 0.3333 for different directions, at least 5/9 = 0.5556 over the nine combinations'),
+        nS + nD ? tr('方向相同的 ', 'Same direction: ') + nS + tr(' 对里相反 ', ' pairs, opposite in ') + oS + tr(' 对 · 方向不同的 ', ' · different directions: ') + nD + tr(' 对里相反 ', ' pairs, opposite in ') + oD + tr(' 对', '') : tr('点「送 900 对」：每一对两边各自随机选一个方向', 'Press “Send 900 pairs”: for each pair either side picks a direction at random'),
+        nD ? tr('方向不同时测到的比例 = ', 'Share measured for different directions = ') + fmt(fD, 4) + ' ± ' + fmt(eD, 4) + (zD >= 2 ? tr(' · 比指令卡的下限 1/3 低 ', ' · below the least that cards can give, 1/3, by ') + fmt(zD, 1) + tr(' 个标准差', ' standard deviations') : tr(' · 没有明显低于 1/3', ' · not clearly below 1/3')) : ''
+      ].filter(function (x) { return x; }));
+    }
+    function changed() { reset(); draw(); }
+    sq.input.addEventListener('input', changed); src.addEventListener('change', changed); dsel.addEventListener('change', changed); clr.addEventListener('click', changed);
+    send.addEventListener('click', function () {
+      var d = dirs();
+      for (var n = 0; n < 900; n++) {
+        var i = Math.floor(Math.random() * 3), j = Math.floor(Math.random() * 3), opp;
+        if (src.value === 'q') opp = Math.random() < Math.pow(Math.cos((d[j] - d[i]) * D2R / 2), 2);
+        else { var card = Math.random() < sq.v ? [1, 1, 1] : MIXED[Math.floor(Math.random() * 6)]; opp = card[i] === card[j]; }   // particle 2 answers −card[j]
+        G[3 * i + j][0]++; if (opp) G[3 * i + j][1]++;
+      }
+      draw();
+    });
+    reset();
+    lifecycle(box, cv, draw);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
