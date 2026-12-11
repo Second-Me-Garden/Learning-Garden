@@ -2249,7 +2249,377 @@
     lifecycle(box, cv, draw);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin };
+  /* ---------------------------------------------------------------------------------------
+   * 22. From one well to a band. N square wells (0.5 nm wide, 12 eV deep) in a row with barriers g wide and hard
+   *     walls 0.6 nm beyond the outer wells: the potential and the grid (0.005 nm) of Lab A of Phase 7, so the
+   *     numbers agree with the lab. On the grid H = −(ħ²/2m)·d²/dx² + V is a symmetric tridiagonal matrix; its
+   *     eigenvalues are found by bisection on the Sturm count (the number of negative pivots of H − E) and one
+   *     eigenvector by inverse iteration. The tight-binding figures in the readout take A from the splitting of
+   *     two wells with the same barrier: E = E0 − 2A·cos(kb), band width → 4A (Feynman Lectures III, ch. 13).
+   * ------------------------------------------------------------------------------------- */
+  var BW = { W: 0.5, U0: 12, M: 0.6, D: 0.005, NMAX: 12 };
+  var BW_KIN = HBAR * HBAR / (2 * M_E * Math.pow(BW.D * 1e-9, 2)) / EV;          // eV: ħ²/(2m·D²)
+  function bwPot(N, g) {
+    var total = 2 * BW.M + N * BW.W + (N - 1) * g, n = Math.round(total / BW.D) - 1, V = new Float64Array(n), i, j;
+    for (i = 0; i < n; i++) {
+      var x = BW.D * (i + 1), u = BW.U0;
+      for (j = 0; j < N; j++) { var left = BW.M + j * (BW.W + g); if (x > left - 1e-9 && x < left + BW.W + 1e-9) { u = 0; break; } }
+      V[i] = u;
+    }
+    return { V: V, total: total };
+  }
+  function bwCount(V, E) {                        // how many eigenvalues lie below E
+    var c = 0, q = 1, t2 = BW_KIN * BW_KIN, i;
+    for (i = 0; i < V.length; i++) {
+      q = 2 * BW_KIN + V[i] - E - (i ? t2 / q : 0);
+      if (q === 0) q = 1e-300;
+      if (q < 0) c++;
+    }
+    return c;
+  }
+  function bwLevels(V, k) {                       // the lowest k eigenvalues, eV
+    var out = [], j, it;
+    for (j = 0; j < k; j++) {
+      var lo = j ? out[j - 1] : 0, hi = BW.U0;
+      for (it = 0; it < 44; it++) { var mid = (lo + hi) / 2; if (bwCount(V, mid) > j) hi = mid; else lo = mid; }
+      out.push((lo + hi) / 2);
+    }
+    return out;
+  }
+  function bwVec(V, E) {                          // the eigenvector for the eigenvalue E, largest value ±1
+    var n = V.length, y = new Float64Array(n), cp = new Float64Array(n), i, pass, s = E + 1e-7;
+    for (i = 0; i < n; i++) y[i] = 1 + 0.3 * Math.sin(i * 0.7);
+    for (pass = 0; pass < 3; pass++) {            // solve (H − s)·y_new = y by the Thomas algorithm
+      var b = 2 * BW_KIN + V[0] - s; cp[0] = -BW_KIN / b; y[0] = y[0] / b;
+      for (i = 1; i < n; i++) {
+        var den = 2 * BW_KIN + V[i] - s + BW_KIN * cp[i - 1];
+        if (den === 0) den = 1e-300;
+        cp[i] = -BW_KIN / den; y[i] = (y[i] + BW_KIN * y[i - 1]) / den;
+      }
+      for (i = n - 2; i >= 0; i--) y[i] -= cp[i] * y[i + 1];
+      var mx = 0; for (i = 0; i < n; i++) mx = Math.max(mx, Math.abs(y[i]));
+      for (i = 0; i < n; i++) y[i] /= mx;
+    }
+    return y;
+  }
+  function bands(box) {
+    var cv = makeCanvas(box, 0.5, 340, 640), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sN = slider(row, '阱的个数 N', 'Number of wells N', 1, BW.NMAX, 1, 5);
+    var sG = slider(row, '势垒宽度 g（nm）', 'Barrier width g (nm)', 0.05, 0.4, 0.01, 0.15);
+    var sK = slider(row, '画哪个能级的波函数（从最低的数起）', 'Wave function of which level (counted from the lowest)', 1, 10, 1, 1);
+    var out = readout(box);
+    var cache = {};
+    function all(g) {
+      var key = g.toFixed(2), n;
+      if (!cache[key]) { var a = [null]; for (n = 1; n <= BW.NMAX; n++) a.push(bwLevels(bwPot(n, g).V, 2 * n)); cache[key] = a; }
+      return cache[key];
+    }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, N = sN.v, g = sG.v, L = all(g), E = L[N], i, n;
+      sK.input.max = String(2 * N); if (sK.v > 2 * N) sK.input.value = String(2 * N);
+      var k = sK.v - 1, pot = bwPot(N, g), V = pot.V, psi = bwVec(V, E[k]);
+      var q0 = Math.round((BW.M + BW.W / 4) / BW.D) - 1;
+      if (psi[q0] < 0) for (i = 0; i < psi.length; i++) psi[i] = -psi[i];        // the first well starts positive
+      var flips = 0, prev = 0;
+      for (n = 0; n < N; n++) { var sg = psi[Math.round((BW.M + n * (BW.W + g) + BW.W / 4) / BW.D) - 1] < 0 ? -1 : 1; if (n && sg !== prev) flips++; prev = sg; }
+      sN.out.textContent = String(N); sG.out.textContent = fmt(g, 2); sK.out.textContent = String(k + 1);
+      ctx.clearRect(0, 0, w, h);
+      // left: the wells, the levels and one wave function
+      var pw = phone ? w : w * 0.54, x0 = 34, x1 = pw - 14, a0 = 42, a1 = phone ? 250 : h - 36, ETOP = 5;
+      var X = function (x) { return x0 + x / pot.total * (x1 - x0); }, EY = function (e) { return a1 - e / ETOP * (a1 - a0 - 12); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('势阱、能级和一个波函数', 'The wells, the levels and one wave function') : tr('势阱（灰色是势垒）、能级和选中能级的波函数', 'The wells (barriers in grey), the levels and the wave function of the chosen level'), 8, 16, w);
+      ctx.fillStyle = css('--ink-3'); ctx.globalAlpha = 0.2;
+      var edges = [0], j;
+      for (j = 0; j < N; j++) { var lf = BW.M + j * (BW.W + g); edges.push(lf, lf + BW.W); }
+      edges.push(pot.total);
+      for (j = 0; j < edges.length; j += 2) ctx.fillRect(X(edges[j]), a0, X(edges[j + 1]) - X(edges[j]), a1 - a0);
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(X(0), a0);
+      for (j = 1; j < edges.length - 1; j += 2) { ctx.lineTo(X(edges[j]), a0); ctx.lineTo(X(edges[j]), a1); ctx.lineTo(X(edges[j + 1]), a1); ctx.lineTo(X(edges[j + 1]), a0); }
+      ctx.lineTo(X(pot.total), a0); ctx.stroke();
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right';
+      [0, 1, 2, 3, 4, 5].forEach(function (e) { ctx.fillText(String(e), x0 - 5, EY(e) + 4); });
+      ctx.textAlign = 'left'; put(ctx, 'eV', 3, a0 - 6, w);
+      ctx.textAlign = 'right'; put(ctx, tr('阱外是 12 eV（画不下）', '12 eV outside the wells (off the top)'), x1, a0 - 6, w);
+      var xa = X(BW.M), xb = X(pot.total - BW.M);
+      E.forEach(function (e, idx) {
+        ctx.strokeStyle = idx < N ? css('--qu') : css('--ink-2'); ctx.lineWidth = idx === k ? 2 : 1; ctx.globalAlpha = idx === k ? 1 : 0.55;
+        ctx.beginPath(); ctx.moveTo(xa, EY(e)); ctx.lineTo(xb, EY(e)); ctx.stroke();
+      });
+      ctx.globalAlpha = 1;
+      var amp = phone ? 15 : 19;
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.5; ctx.beginPath();
+      for (i = 0; i < psi.length; i++) { var yy = EY(E[k]) - amp * psi[i]; if (i) ctx.lineTo(X(BW.D * (i + 1)), yy); else ctx.moveTo(X(BW.D * (i + 1)), yy); }
+      ctx.stroke();
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      for (n = 0; n <= Math.floor(pot.total); n += (pot.total > 5 ? 2 : 1)) { ctx.fillRect(X(n) - 0.5, a1, 1, 4); ctx.fillText(String(n), X(n), a1 + 16); }
+      ctx.textAlign = 'right'; put(ctx, 'x (nm)', x1, a1 + 30, w);
+      // right: the levels of both bands for every N, each band on its own scale
+      var gx0 = (phone ? 0 : pw) + 52, gx1 = w - 12, top = phone ? a1 + 70 : 42, bot = h - 36, mid = (top + bot) / 2;
+      var e2 = (L[2][0] + L[2][1]) / 2, A1 = (L[2][1] - L[2][0]) / 2, e2b = (L[2][2] + L[2][3]) / 2, A2 = (L[2][3] - L[2][2]) / 2;
+      var GX = function (m) { return gx0 + (m - 0.5) / BW.NMAX * (gx1 - gx0); }, hw = Math.min(11, (gx1 - gx0) / BW.NMAX * 0.36);
+      function strip(y1, y0, band, c0, c1, title) {
+        var lo = Infinity, hi = -Infinity, m, t;
+        for (m = 1; m <= BW.NMAX; m++) for (t = 0; t < m; t++) { var v = L[m][band * m + t]; lo = Math.min(lo, v); hi = Math.max(hi, v); }
+        lo = Math.min(lo, c0); hi = Math.max(hi, c1);
+        var pad = (hi - lo) * 0.12 + 1e-4; lo -= pad; hi += pad;
+        var Y = function (v) { return y0 - (v - lo) / (hi - lo) * (y0 - y1); };
+        axes(ctx, gx0, y0, gx1, y1);
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, title, gx0 - 44, y1 - 9, w);
+        ctx.textAlign = 'right'; ctx.fillText(fmt(c0, 2), gx0 - 5, Y(c0) + 4); ctx.fillText(fmt(c1, 2), gx0 - 5, Y(c1) + 4);
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.beginPath();
+        ctx.moveTo(gx0, Y(c0)); ctx.lineTo(gx1, Y(c0)); ctx.moveTo(gx0, Y(c1)); ctx.lineTo(gx1, Y(c1)); ctx.stroke(); ctx.setLineDash([]);
+        for (m = 1; m <= BW.NMAX; m++) {
+          ctx.strokeStyle = m === N ? css('--qu') : css('--ink-2'); ctx.lineWidth = m === N ? 1.8 : 1; ctx.globalAlpha = m === N ? 1 : 0.6;
+          ctx.beginPath();
+          for (t = 0; t < m; t++) { var yv = Y(L[m][band * m + t]); ctx.moveTo(GX(m) - hw, yv); ctx.lineTo(GX(m) + hw, yv); }
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+        if (k >= band * N && k < (band + 1) * N) { ctx.fillStyle = css('--ink'); ctx.beginPath(); ctx.arc(GX(N), Y(E[k]), 3.6, 0, 7); ctx.fill(); }
+      }
+      strip(top, mid - 22, 1, e2b - 2 * A2, e2b + 2 * A2, phone ? tr('第二条带（eV）；虚线是 E0 ± 2A', 'Second band (eV); dashed: E0 ± 2A') : tr('第二条带的能级（eV）；虚线是 E0 ± 2A', 'Levels of the second band (eV); dashed: E0 ± 2A'));
+      strip(mid + 22, bot, 0, e2 - 2 * A1, e2 + 2 * A1, phone ? tr('第一条带（eV）；虚线是 E0 ± 2A', 'First band (eV); dashed: E0 ± 2A') : tr('第一条带的能级（eV）；虚线是 E0 ± 2A', 'Levels of the first band (eV); dashed: E0 ± 2A'));
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      [1, 2, 4, 6, 8, 10, 12].forEach(function (m) { ctx.fillText(String(m), GX(m), bot + 15); });
+      ctx.textAlign = 'right'; put(ctx, 'N', gx1, bot + 30, w);
+      cv.cv.setAttribute('aria-label', tr('从一个阱到能带：', 'From one well to a band: ') + N + tr(' 个阱，势垒宽 ', ' wells, barriers ') + fmt(g, 2) + ' nm');
+      var b1 = E[N - 1] - E[0], b2 = E[2 * N - 1] - E[N], inB = k < N ? 0 : 1;
+      setRead(out, [
+        tr('第一条带：', 'First band: ') + N + tr(' 个能级，', N === 1 ? ' level, ' : ' levels, ') + fmt(E[0], 4) + tr(' 到 ', ' to ') + fmt(E[N - 1], 4) + tr(' eV，宽 ', ' eV, width ') + fmt(b1, 4) + ' eV',
+        tr('第二条带：', 'Second band: ') + fmt(E[N], 4) + tr(' 到 ', ' to ') + fmt(E[2 * N - 1], 4) + tr(' eV，宽 ', ' eV, width ') + fmt(b2, 4) + tr(' eV · 两条带之间的空隙 ', ' eV · space between the bands ') + fmt(E[N] - E[N - 1], 4) + ' eV',
+        tr('同样的势垒、两个阱时的分裂：2A₁ = ', 'Splitting for two wells with this barrier: 2A₁ = ') + fmt(2 * A1, 4) + ' eV, 2|A₂| = ' + fmt(2 * A2, 4) + tr(' eV → 带宽的极限 4A₁ = ', ' eV → limit of the band width 4A₁ = ') + fmt(4 * A1, 4) + ' eV, 4|A₂| = ' + fmt(4 * A2, 4) + ' eV',
+        tr('选中的能级：第 ', 'Chosen level: number ') + (k + 1) + tr(' 个，E = ', ', E = ') + fmt(E[k], 4) + tr(' eV，在第', ' eV, in the ') + tr(inB ? '二' : '一', inB ? 'second' : 'first') + (N === 1 ? tr('条带里（只有一个阱，带还只是一个能级）', ' band (with a single well the band is still one level)') : tr('条带里 · 从一个阱到下一个阱，波函数变号 ', ' band · from one well to the next the wave function changes sign ') + flips + tr(' 次', flips === 1 ? ' time' : ' times'))
+      ]);
+    }
+    [sN.input, sG.input, sK.input].forEach(function (i) { i.addEventListener('input', draw); });
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 23. The threshold of a laser: two rate equations (time in units of the upper-level lifetime τ).
+   *       dN/dt = R − N − β·N·q            N: atoms in the upper level; R: pumping rate
+   *       dq/dt = β·N·(q + 1) − q/τc        q: photons in the one cavity mode; β: the share of spontaneous
+   *                                         emission that goes into this mode; τc: photon lifetime of the cavity
+   *     Gain equals loss at N_th = 1/(β·τc); R_th = N_th. In the steady state, with x = N/N_th and r = R/R_th:
+   *       (1 − β)·x² − (1 + r)·x + r = 0,   q = x/(1 − x)        (the model of Lab B of Phase 7, part 4)
+   *     The lower laser level is taken to empty at once, so there is no absorption. The time trace integrates
+   *     the two equations from N = q = 0 with fourth-order Runge–Kutta.
+   * ------------------------------------------------------------------------------------- */
+  var LAS = { TC: 0.01, TEND: 12, DT: 5e-4, KEEP: 20, RMAX: 4 };
+  function lasSteady(r, beta) {
+    if (r <= 0) return [0, 0];
+    var x = ((1 + r) - Math.sqrt((1 + r) * (1 + r) - 4 * (1 - beta) * r)) / (2 * (1 - beta));
+    return [x, x / (1 - x)];
+  }
+  function lasTrace(r, beta) {
+    var Nth = 1 / (beta * LAS.TC), R = r * Nth, N = 0, q = 0, steps = Math.round(LAS.TEND / LAS.DT), tn = [0], tq = [0], i, dt = LAS.DT;
+    function fN(n, p) { return R - n - beta * n * p; }
+    function fQ(n, p) { return beta * n * (p + 1) - p / LAS.TC; }
+    for (i = 1; i <= steps; i++) {
+      var a1 = fN(N, q), b1 = fQ(N, q), a2 = fN(N + dt / 2 * a1, q + dt / 2 * b1), b2 = fQ(N + dt / 2 * a1, q + dt / 2 * b1);
+      var a3 = fN(N + dt / 2 * a2, q + dt / 2 * b2), b3 = fQ(N + dt / 2 * a2, q + dt / 2 * b2), a4 = fN(N + dt * a3, q + dt * b3), b4 = fQ(N + dt * a3, q + dt * b3);
+      N += dt / 6 * (a1 + 2 * a2 + 2 * a3 + a4); q += dt / 6 * (b1 + 2 * b2 + 2 * b3 + b4);
+      if (i % LAS.KEEP === 0) { tn.push(N / Nth); tq.push(q); }
+    }
+    var pk = 0; for (i = 1; i < tq.length; i++) if (tq[i] > tq[pk]) pk = i;
+    return { n: tn, q: tq, peak: tq[pk], tpeak: pk * LAS.KEEP * dt };
+  }
+  function laser(box) {
+    var cv = makeCanvas(box, 0.5, 340, 660), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sR = slider(row, '泵浦 R/R_th', 'Pumping R/R_th', 0, LAS.RMAX, 0.01, 0.5);
+    var sB = select(row, '落进这个模式的自发发射比例 β', 'Share of spontaneous emission into the mode, β', [
+      { value: '2', label: '10⁻²' }, { value: '3', label: '10⁻³' }, { value: '4', label: '10⁻⁴' }], '4');
+    sB.style.minWidth = '5.2em';
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var play = button(row2, '▶ 从头开泵', '▶ Switch the pump on from zero');
+    var out = readout(box);
+    var S = { t: LAS.TEND, playing: false, ph: 0, key: '', tr: null };
+    function trace(r, beta) { var key = r + '|' + beta; if (S.key !== key) { S.tr = lasTrace(r, beta); S.key = key; } return S.tr; }
+    function showQ(q) { return q < 1000 ? fmt(q, q < 10 ? 4 : 2) : sci10(q, 4); }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, r = sR.v, beta = Math.pow(10, -Number(sB.value)), Nth = 1 / (beta * LAS.TC), st = lasSteady(r, beta), T = trace(r, beta), i;
+      sR.out.textContent = fmt(r, 2);
+      var ix = Math.min(T.q.length - 1, S.t / (LAS.DT * LAS.KEEP)), i0 = Math.floor(ix), i1 = Math.min(T.q.length - 1, i0 + 1), fr = ix - i0;
+      var nNow = T.n[i0] + (T.n[i1] - T.n[i0]) * fr, qNow = T.q[i0] + (T.q[i1] - T.q[i0]) * fr;
+      var qTop = Math.max(2, Math.ceil(Math.log10(Math.max(lasSteady(LAS.RMAX, beta)[1], T.peak)) + 0.15)), LQ = function (q) { return Math.max(-1, Math.log10(Math.max(q, 1e-9))); };
+      var glow = Math.max(0, Math.min(1, (LQ(qNow) + 0.3) / (qTop + 0.3)));
+      ctx.clearRect(0, 0, w, h);
+      // the cavity
+      var pw = phone ? w : w * 0.5, cx0 = 26, cx1 = pw - 62, cyT = 44, cyB = 104, cym = (cyT + cyB) / 2;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('谐振腔：箭头是泵浦，圆点是上能级的原子', 'The cavity: arrows pump, dots are excited atoms') : tr('谐振腔：上面是泵浦，圆点是上能级的原子，右边漏出的是光束', 'The cavity: pumping from above, dots are atoms in the upper level, the beam leaks out on the right'), 8, 16, phone ? w : pw);
+      ctx.fillStyle = css('--ink-3'); ctx.globalAlpha = 0.16; ctx.fillRect(cx0 + 16, cyT, cx1 - cx0 - 32, cyB - cyT); ctx.globalAlpha = 1;
+      ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.08 + 0.5 * glow; ctx.fillRect(cx0 + 4, cym - 9, cx1 - cx0 - 8, 18); ctx.globalAlpha = 1;
+      if (glow > 0.25) {
+        ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.2; ctx.globalAlpha = glow; ctx.beginPath();
+        for (i = cx0 + 4; i <= cx1 - 4; i += 2) { var yw = cym + 6 * glow * Math.sin((i - cx0) * 0.22) * Math.cos(S.ph); if (i === cx0 + 4) ctx.moveTo(i, yw); else ctx.lineTo(i, yw); }
+        ctx.stroke(); ctx.globalAlpha = 1;
+      }
+      ctx.fillStyle = css('--ink'); ctx.fillRect(cx0, cyT - 6, 4, cyB - cyT + 12);
+      ctx.globalAlpha = 0.55; ctx.fillRect(cx1 - 4, cyT - 6, 4, cyB - cyT + 12); ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1 + 4 * glow; ctx.globalAlpha = 0.25 + 0.75 * glow; arrowTo(ctx, cx1 + 4, cym, pw - 12, cym, 8); ctx.globalAlpha = 1;
+      var dots = Math.round(Math.min(1.6, nNow) * 26);
+      ctx.fillStyle = css('--ink-2');
+      for (i = 0; i < dots; i++) { var u1 = (i * 0.6180339887) % 1, u2 = (i * 0.7548776662 + 0.31) % 1; ctx.beginPath(); ctx.arc(cx0 + 24 + u1 * (cx1 - cx0 - 48), (u2 < 0.5 ? cyT + 6 + u2 * 2 * (cym - 16 - cyT) : cym + 13 + (u2 - 0.5) * 2 * (cyB - 8 - cym - 13)), 2.2, 0, 7); ctx.fill(); }
+      var arrows = Math.min(9, Math.round(r * 2.25));
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.2;
+      for (i = 0; i < arrows; i++) { var ax = cx0 + 30 + (i + 0.5) / 9 * (cx1 - cx0 - 60); arrowTo(ctx, ax, cyT - 18, ax, cyT - 3, 5); }
+      // the time trace after switching on
+      var tx0 = 46, tx1 = pw - 26, ty1 = cyB + 44, ty0 = phone ? 330 : h - 36;
+      var TX = function (t) { return tx0 + t / LAS.TEND * (tx1 - tx0); }, TQ = function (q) { return ty0 - (LQ(q) + 1) / (qTop + 1) * (ty0 - ty1); }, TN = function (x) { return ty0 - x / 2 * (ty0 - ty1); };
+      axes(ctx, tx0, ty0, tx1, ty1);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('开泵之后：q（实线，对数）和 N/N_th（虚线）', 'After switch-on: q (solid, log) and N/N_th (dashed)') : tr('开泵之后：光子数 q（实线，对数）和 N/N_th（虚线）', 'After switching on: photon number q (solid, log scale) and N/N_th (dashed)'), 8, ty1 - 12, phone ? w : pw);
+      ctx.textAlign = 'right';
+      for (i = 0; i <= qTop; i += (qTop > 3 ? 2 : 1)) ctx.fillText(i === 0 ? '1' : pow10(i), tx0 - 5, TQ(Math.pow(10, i)) + 4);
+      ctx.textAlign = 'left'; ctx.fillText('1', tx1 + 5, TN(1) + 4); ctx.fillText('0', tx1 + 5, TN(0) + 4); ctx.fillText('2', tx1 + 5, TN(2) + 8);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(tx0, TN(1)); ctx.lineTo(tx1, TN(1)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.textAlign = 'center'; [0, 4, 8, 12].forEach(function (t) { ctx.fillText(String(t), TX(t), ty0 + 15); });
+      ctx.textAlign = 'right'; put(ctx, 't/τ', tx1, ty0 + 30, w);
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.3; ctx.setLineDash([5, 4]); ctx.beginPath();
+      for (i = 0; i < T.n.length; i++) { var yn = TN(Math.min(2, T.n[i])); if (i) ctx.lineTo(TX(i * LAS.DT * LAS.KEEP), yn); else ctx.moveTo(TX(0), yn); }
+      ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.8; ctx.beginPath();
+      for (i = 0; i < T.q.length; i++) { var yq = TQ(T.q[i]); if (i) ctx.lineTo(TX(i * LAS.DT * LAS.KEEP), yq); else ctx.moveTo(TX(0), yq); }
+      ctx.stroke();
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(TX(S.t), ty0); ctx.lineTo(TX(S.t), ty1); ctx.stroke();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(TX(S.t), TQ(qNow), 4.5, 0, 7); ctx.fill();
+      // the steady state against the pumping
+      var gx0 = (phone ? 0 : pw) + 50, gx1 = w - 30, gy1 = phone ? 396 : 44, gy0 = h - 36;
+      var GX = function (rr) { return gx0 + rr / LAS.RMAX * (gx1 - gx0); }, GQ = function (q) { return gy0 - (LQ(q) + 1) / (qTop + 1) * (gy0 - gy1); }, GN = function (x) { return gy0 - x / 2 * (gy0 - gy1); };
+      axes(ctx, gx0, gy0, gx1, gy1);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('定态：q（实线，对数）和 N/N_th（虚线）', 'Steady state: q (solid, log) and N/N_th (dashed)') : tr('定态：q（实线，对数）和 N/N_th（虚线）随泵浦的变化', 'Steady state: q (solid, log scale) and N/N_th (dashed) against the pumping'), gx0 - 42, gy1 - 12, w);
+      ctx.textAlign = 'right';
+      for (i = 0; i <= qTop; i++) ctx.fillText(i === 0 ? '1' : pow10(i), gx0 - 5, GQ(Math.pow(10, i)) + 4);
+      ctx.textAlign = 'left'; ctx.fillText('1', gx1 + 5, GN(1) + 4); ctx.fillText('0', gx1 + 5, GN(0) + 4); ctx.fillText('2', gx1 + 5, GN(2) + 8);
+      ctx.textAlign = 'center'; [0, 1, 2, 3, 4].forEach(function (rr) { ctx.fillText(String(rr), GX(rr), gy0 + 15); });
+      ctx.textAlign = 'right'; put(ctx, 'R/R_th', gx1, gy0 + 30, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([3, 4]); ctx.beginPath(); ctx.moveTo(GX(1), gy0); ctx.lineTo(GX(1), gy1); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, tr('阈值', 'threshold'), GX(1) + 5, gy0 - 8, w, true);
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.3; ctx.setLineDash([5, 4]); ctx.beginPath();
+      for (i = 0; i <= 400; i++) { var rr = i / 400 * LAS.RMAX, yy = GN(lasSteady(rr, beta)[0]); if (i) ctx.lineTo(GX(rr), yy); else ctx.moveTo(GX(rr), yy); }
+      ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath();
+      for (i = 1; i <= 400; i++) { var r2 = i / 400 * LAS.RMAX, y2 = GQ(lasSteady(r2, beta)[1]); if (i > 1) ctx.lineTo(GX(r2), y2); else ctx.moveTo(GX(r2), y2); }
+      ctx.stroke();
+      ctx.fillStyle = css('--ink-2'); ctx.beginPath(); ctx.arc(GX(r), GN(st[0]), 3.5, 0, 7); ctx.fill();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(GX(r), GQ(st[1]), 5, 0, 7); ctx.fill();
+      cv.cv.setAttribute('aria-label', tr('激光的阈值：泵浦是阈值的 ', 'The threshold of a laser: pumping at ') + fmt(r, 2) + tr(' 倍，模式里的光子数 ', ' times threshold, photons in the mode ') + showQ(st[1]));
+      var share = r > 0 ? st[1] / LAS.TC / (r * Nth) : 0;
+      setRead(out, [
+        'R/R_th = ' + fmt(r, 2) + ' · β = ' + pow10(-Number(sB.value)) + ' · τc = 0.01 τ · N_th = 1/(β·τc) = ' + pow10(Number(sB.value) + 2),
+        tr('定态：N/N_th = ', 'Steady state: N/N_th = ') + fmt(st[0], 6) + ' · q = ' + showQ(st[1]),
+        tr('泵浦送上来的原子里，变成这个模式里的光子的占 ', 'Share of the pumped atoms that become photons in this mode: ') + (share < 0.001 ? sci10(100 * share, 2) : fmt(100 * share, 1)) + '%',
+        r === 0 ? tr('没有泵浦，上能级是空的', 'No pumping: the upper level is empty')
+          : r < 0.9 ? tr('阈值以下：几乎全是自发发射，光朝四面八方去。这是一盏灯', 'Below threshold: nearly all the emission is spontaneous and goes in all directions. This is a lamp')
+          : r <= 1.1 ? tr('阈值附近：q 对泵浦极其敏感；R = R_th 时 q = 1/√β = ', 'Near threshold: q is extremely sensitive to the pumping; at R = R_th, q = 1/√β = ') + fmt(1 / Math.sqrt(beta), 0)
+          : tr('阈值以上：N 被钉在 N_th；q ≈ (R − R_th)·τc = ', 'Above threshold: N is clamped at N_th; q ≈ (R − R_th)·τc = ') + showQ((r - 1) * Nth * LAS.TC),
+        't = ' + fmt(S.t, 2) + ' τ: N/N_th = ' + fmt(nNow, 4) + ' · q = ' + showQ(qNow) + (r > 1.1 ? tr(' · 开泵后 q 的最高峰 ', ' · highest peak of q after switching on: ') + showQ(T.peak) + tr('，在 t = ', ' at t = ') + fmt(T.tpeak, 2) + ' τ' : '')
+      ]);
+    }
+    function tick(dt) { S.ph += dt * 9; if (S.playing) { S.t += dt * 1.5; if (S.t >= LAS.TEND) { S.t = LAS.TEND; S.playing = false; } } }
+    function settle() { S.playing = false; S.t = LAS.TEND; draw(); }
+    sR.input.addEventListener('input', settle); sB.addEventListener('change', settle);
+    play.addEventListener('click', function () {
+      if (reduceMotion) { S.t = S.t >= LAS.TEND ? 0 : Math.min(LAS.TEND, S.t + 0.5); draw(); return; }
+      S.t = 0; S.playing = true; life.kick();
+    });
+    var life = lifecycle(box, cv, draw, tick);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 24. Magnetic resonance of protons, seen from the frame that rotates with the radio-frequency field.
+   *     f₀ = (γ/2π)·B₀ with γ/2π = 42.577478461 MHz/T (CODATA 2022). A field of amplitude B₁ rotating at f₀ + Δ
+   *     is at rest in that frame; the magnetisation M turns about the unit vector n = (Ω, 0, Δ)/√(Ω² + Δ²) at the
+   *     rate √(Ω² + Δ²), where Ω = (γ/2π)·B₁ (both in hertz). From M along the main field:
+   *       M_z(t) = 1 − 2·Ω²/(Ω² + Δ²)·sin²(π·√(Ω² + Δ²)·t)        flip probability = (1 − M_z)/2   (the Rabi formula)
+   *     The counter-rotating half of an oscillating field is left out (Lab B of Phase 7 keeps it and differs in the
+   *     third decimal). Population difference tanh(hf₀/2k_BT) at 310 K. The upper scale of the right-hand plot turns
+   *     Δ into a position for an example gradient of 10 mT/m: 425.8 Hz per millimetre.
+   * ------------------------------------------------------------------------------------- */
+  var GAMMA_P = 42.577478461e6;                   // Hz/T, γ/2π of the proton (CODATA 2022)
+  function nmr(box) {
+    var cv = makeCanvas(box, 0.46, 330, 620), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sB0 = select(row, '主磁场 B₀', 'Main field B₀', [{ value: '0.5', label: '0.5 T' }, { value: '1.5', label: '1.5 T' }, { value: '3', label: '3 T' }, { value: '7', label: '7 T' }], '1.5');
+    var sB1 = slider(row, '射频场 B₁（μT）', 'Radio-frequency field B₁ (μT)', 1, 12, 0.01, 5.87);
+    var sD = slider(row, '失谐 Δ（Hz）', 'Detuning Δ (Hz)', -1000, 1000, 10, 0);
+    var sT = slider(row, '脉冲长度 t（ms）', 'Length of the pulse t (ms)', 0, 4, 0.01, 1);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var play = button(row2, '▶ 播放 / 暂停', '▶ Play / pause');
+    var out = readout(box);
+    var S = { t: 1, playing: false }, GRAD = 0.010, HZ_MM = GAMMA_P * GRAD * 1e-3, DMAX = 1000;
+    function rot(v, n, al) {
+      var c = Math.cos(al), s = Math.sin(al), x = vcross(n, v), d = vdot(n, v) * (1 - c);
+      return [v[0] * c + x[0] * s + n[0] * d, v[1] * c + x[1] * s + n[1] * d, v[2] * c + x[2] * s + n[2] * d];
+    }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, B0 = Number(sB0.value), B1 = sB1.v * 1e-6, D = sD.v, t = S.t * 1e-3, i;
+      var Om = GAMMA_P * B1, eff = Math.sqrt(Om * Om + D * D), n = [Om / eff, 0, D / eff], al = 2 * Math.PI * eff * t, M = rot([0, 0, 1], n, al);
+      sB1.out.textContent = fmt(sB1.v, 2); sD.out.textContent = num(D, 0); sT.out.textContent = fmt(S.t, 2);
+      ctx.clearRect(0, 0, w, h);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('旋转参考系里：磁化 M 绕转轴转动', 'In the rotating frame: M turns about the axis') : tr('跟着射频场转的参考系里：磁化 M（粗箭头）绕转轴（细箭头）转动；z 是主磁场方向', 'In the frame rotating with the radio-frequency field: the magnetisation M (thick arrow) turns about the axis (thin arrow); z is the main field'), 8, 16, w);
+      var sw = phone ? w : w * 0.48, sh = phone ? 320 : h, R = Math.min(sw / 2 - 46, sh / 2 - 58), cx = sw / 2, cy = sh / 2 + 16;
+      bsphere(ctx, cx, cy, R, w);
+      var orbit = []; for (i = 0; i <= 120; i++) orbit.push(rot([0, 0, 1], n, i / 120 * 2 * Math.PI));
+      bcurve(ctx, cx, cy, R, orbit, css('--qu'), 1.4);
+      var qb = barrow(ctx, cx, cy, R, [1.18 * n[0], 1.18 * n[1], 1.18 * n[2]], css('--ink'), 1.5);
+      font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'left'; put(ctx, tr('转轴', 'axis'), qb[0] + 8, qb[1] + (n[2] > 0.5 ? 14 : -4), w, true);
+      var qm = barrow(ctx, cx, cy, R, M, css('--qu'), 3);
+      ctx.fillStyle = css('--qu'); put(ctx, 'M', qm[0] + (M[1] < 0 ? -18 : 8), qm[1] + (M[2] < -0.3 ? 14 : -6), w, true);
+      // the flip probability against the detuning
+      var gx0 = (phone ? 0 : sw) + 46, gx1 = w - 18, gy1 = (phone ? sh - 14 : 0) + 74, gy0 = h - 44;
+      var GX = function (d) { return gx0 + (d + DMAX) / (2 * DMAX) * (gx1 - gx0); }, GY = function (pv) { return gy0 - pv * (gy0 - gy1); };
+      var P = function (d) { var e2 = Om * Om + d * d, s = Math.sin(Math.PI * Math.sqrt(e2) * t); return Om * Om / e2 * s * s; };
+      axes(ctx, gx0, gy0, gx1, gy1);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(gx0, gy1); ctx.lineTo(gx1, gy1); ctx.stroke();
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      [-1000, -500, 0, 500, 1000].forEach(function (d) { ctx.fillText(num(d, 0), GX(d), gy0 + 14); });
+      put(ctx, phone ? 'Δ (Hz)' : tr('失谐 Δ（Hz）', 'detuning Δ (Hz)'), (gx0 + gx1) / 2, gy0 + 30, w);
+      ctx.textAlign = 'left'; put(ctx, phone ? tr('翻转概率', 'flip probability') : tr('纵轴：翻转概率', 'vertical: flip probability'), gx0 + 6, gy1 + 15, w, true); ctx.textAlign = 'center';
+      [-2, -1, 0, 1, 2].forEach(function (mm) { var xx = GX(mm * HZ_MM); ctx.fillRect(xx - 0.5, gy1 - 4, 1, 4); ctx.fillText(num(mm, 0), xx, gy1 - 8); });
+      ctx.textAlign = 'left'; put(ctx, phone ? tr('位置 x（mm），梯度 10 mT/m', 'position x (mm), gradient 10 mT/m') : tr('位置 x（mm），假设梯度 10 mT/m', 'position x (mm), for an example gradient of 10 mT/m'), gx0 - 38, gy1 - 26, w);
+      ctx.textAlign = 'right'; ctx.fillText('0', gx0 - 5, GY(0) + 4); ctx.fillText('1', gx0 - 5, GY(1) + 4);
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.3; ctx.setLineDash([5, 4]); ctx.beginPath();
+      for (i = 0; i <= 300; i++) { var d1 = -DMAX + i / 300 * 2 * DMAX, y1 = GY(Om * Om / (Om * Om + d1 * d1)); if (i) ctx.lineTo(GX(d1), y1); else ctx.moveTo(GX(d1), y1); }
+      ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath();
+      for (i = 0; i <= 600; i++) { var d2 = -DMAX + i / 600 * 2 * DMAX, y2 = GY(P(d2)); if (i) ctx.lineTo(GX(d2), y2); else ctx.moveTo(GX(d2), y2); }
+      ctx.stroke();
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(GX(D), gy0); ctx.lineTo(GX(D), gy1); ctx.stroke();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(GX(D), GY(P(D)), 5, 0, 7); ctx.fill();
+      font(ctx, 11); ctx.textAlign = 'left';
+      ctx.fillStyle = css('--qu'); put(ctx, tr('实线：脉冲之后', 'solid: after the pulse'), gx0 - 38, gy0 + 30, w);
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right'; put(ctx, tr('虚线：最大值', 'dashed: maximum'), gx1, gy0 + 30, w);
+      cv.cv.setAttribute('aria-label', tr('磁共振：主磁场 ', 'Magnetic resonance: main field ') + sB0.value + ' T, B₁ = ' + fmt(sB1.v, 2) + ' μT, Δ = ' + num(D, 0) + ' Hz, t = ' + fmt(S.t, 2) + ' ms');
+      var f0 = GAMMA_P * B0, xv = H * f0 / (KB * 310), mxy = Math.sqrt(M[0] * M[0] + M[1] * M[1]);
+      setRead(out, [
+        'B₀ = ' + sB0.value + ' T: f₀ = ' + fmt(f0 / 1e6, 3) + ' MHz · hf₀/k_BT = ' + sci10(xv, 3) + tr('（310 K）· 粒子数差 ', ' (310 K) · population difference ') + sci10(Math.tanh(xv / 2), 3),
+        'B₁ = ' + fmt(sB1.v, 2) + ' μT: Ω = (γ/2π)·B₁ = ' + fmt(Om, 1) + ' Hz · B₁/B₀ = ' + sci10(B1 / B0, 1) + tr(' · 共振时转 90° 要 ', ' · a 90° turn on resonance takes ') + fmt(1000 / (4 * Om), 3) + ' ms',
+        'Δ = ' + num(D, 0) + tr(' Hz：转轴与主磁场的夹角 ', ' Hz: angle between the axis and the main field ') + fmt(Math.atan2(Om, D) / D2R, 1) + tr('° · 转速 √(Ω² + Δ²) = ', '° · rate of turning √(Ω² + Δ²) = ') + fmt(eff, 1) + ' Hz',
+        't = ' + fmt(S.t, 2) + tr(' ms：绕转轴转过 ', ' ms: turned about the axis through ') + fmt(al / D2R, 1) + '° · M_z = ' + num(M[2], 3) + tr(' · 横向分量 ', ' · transverse part ') + fmt(mxy, 3) + tr(' · 射频场振荡了 ', ' · the radio-frequency field has oscillated ') + fmt((f0 + D) * t, 0) + tr(' 次', ' times'),
+        tr('翻转概率 (1 − M_z)/2 = ', 'Flip probability (1 − M_z)/2 = ') + fmt((1 - M[2]) / 2, 4) + tr(' · 这个 Δ 下的最大值 Ω²/(Ω² + Δ²) = ', ' · the maximum at this Δ, Ω²/(Ω² + Δ²) = ') + fmt(Om * Om / (eff * eff), 4),
+        tr('梯度 10 mT/m 时 1 mm 对应 ', 'With a gradient of 10 mT/m, 1 mm corresponds to ') + fmt(HZ_MM, 1) + tr(' Hz；这个 Δ 对应 x = ', ' Hz; this Δ corresponds to x = ') + num(D / HZ_MM, 2) + ' mm'
+      ]);
+    }
+    function tick(dt) { if (S.playing) { S.t += dt * 0.5; if (S.t >= 4) S.t -= 4; sT.input.value = String(Math.round(S.t * 100) / 100); } }
+    function stop() { S.playing = false; draw(); }
+    sT.input.addEventListener('input', function () { S.playing = false; S.t = sT.v; draw(); });
+    sB1.input.addEventListener('input', stop); sD.input.addEventListener('input', stop); sB0.addEventListener('change', stop);
+    play.addEventListener('click', function () {
+      if (reduceMotion) { S.t = Math.round(((S.t + 0.25) % 4) * 100) / 100; sT.input.value = String(S.t); draw(); return; }
+      S.playing = !S.playing; life.kick();
+    });
+    var life = lifecycle(box, cv, draw, tick);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
