@@ -3448,7 +3448,342 @@
     lifecycle(box, cv, draw);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr, gates: gates, grover: grover, period: period, transmon: transmon, repcode: repcode, surface: surface };
+  /* ---------------------------------------------------------------------------------------
+   * 31. BB84 (Bennett and Brassard, 1984; arXiv:2003.06557) with an eavesdropper who intercepts and resends.
+   *     Alice sends a random bit in a random basis (+ or ×); Bob measures in a random basis; the two keep
+   *     the photons on which their bases agree (sifting). Eve taps a share f of the photons: she measures
+   *     each in a random basis and sends on what she found. On a tapped photon that is kept she had the
+   *     right basis half of the time (no error, and she knows the bit); otherwise the result of Bob is
+   *     random, wrong with probability 1/2. The line itself flips a result of Bob with probability e. So
+   *       Q = e + (f/4)·(1 − 2e),     and Eve knows a share f/2 of the sifted bits.
+   *     With one-way post-processing the key rate is 1 − 2h(Q), h(x) = −x·log₂x − (1 − x)·log₂(1 − x)
+   *     (Shor and Preskill, arXiv:quant-ph/0003004); it is positive only below Q = 11.0%.
+   *     The sim estimates Q from all sifted bits; a real run can reveal only a sample of them.
+   * ------------------------------------------------------------------------------------- */
+  var BB_QT = 0.110028;                           // the root of 1 − 2h(Q) = 0
+  function bbH(q) { return q <= 0 || q >= 1 ? 0 : -(q * Math.log(q) + (1 - q) * Math.log(1 - q)) / Math.LN2; }
+  function bb84(box) {
+    var cv = makeCanvas(box, 0.42, 330, 540), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sf = slider(row, 'Eve 截听的比例 f（%）', 'Share f tapped by Eve (%)', 0, 100, 5, 0);
+    var se = slider(row, '线路自身的错误率 e（%）', 'Error rate e of the line itself (%)', 0, 15, 0.5, 0);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var one = button(row2, '发 1 个光子', 'Send 1 photon'), many = button(row2, '发 1,000 个', 'Send 1,000'), clr = button(row2, '清零', 'Reset');
+    var out = readout(box);
+    var S = { n: 0, sift: 0, err: 0, known: 0, last: [] };
+    function coin() { return Math.random() < 0.5 ? 1 : 0; }
+    function send(k) {
+      var f = sf.v / 100, e = se.v / 100, i;
+      for (i = 0; i < k; i++) {
+        var ab = coin(), aB = coin(), tap = Math.random() < f, eB = -1, bit = ab, bas = aB;
+        if (tap) { eB = coin(); bit = eB === aB ? ab : coin(); bas = eB; }      // Eve measures, then sends on her result in her basis
+        var bB = coin(), bb = bB === bas ? bit : coin();
+        if (Math.random() < e) bb = 1 - bb;
+        var keep = aB === bB, bad = keep && bb !== ab;
+        S.n += 1;
+        if (keep) { S.sift += 1; if (bad) S.err += 1; if (tap && eB === aB) S.known += 1; }
+        if (i >= k - 16) { S.last.push({ ab: ab, aB: aB, eB: eB, bB: bB, bb: bb, keep: keep, bad: bad }); if (S.last.length > 16) S.last.shift(); }
+      }
+    }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, f = sf.v / 100, e = se.v / 100, i, j;
+      sf.out.textContent = fmt(sf.v, 0) + '%'; se.out.textContent = fmt(se.v, 1) + '%';
+      ctx.clearRect(0, 0, w, h);
+      // the last photons, one column each, the newest on the right
+      var lw = phone ? w : w * 0.56, LW = phone ? 76 : 92, cw = 24, ncol = Math.max(4, Math.min(16, Math.floor((lw - LW - 14) / cw))), x0 = 8 + LW, y0 = phone ? 46 : 52, rh = phone ? 22 : 29;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      var t1 = tr('最近的 ' + ncol + ' 个光子，最新的在右 · + 直线基 · × 对角基', 'The last ' + ncol + ' photons, the newest on the right · + rectilinear basis · × diagonal basis');
+      put(ctx, ctx.measureText(t1).width > lw - 12 ? tr('最近 ' + ncol + ' 个光子 · 基：+ 和 ×', 'Last ' + ncol + ' photons · bases: + and ×') : t1, 8, 16, w);
+      var labs = [tr('Alice 比特', 'Alice: bit'), tr('Alice 基', 'Alice: basis'), tr('Eve 基', 'Eve: basis'), tr('Bob 基', 'Bob: basis'), tr('Bob 比特', 'Bob: bit'), tr('基相同', 'bases agree'), tr('出错', 'error')];
+      var shown = S.last.slice(-ncol), off = ncol - shown.length;
+      for (j = 0; j < shown.length; j++) if (shown[j].keep) { ctx.globalAlpha = 0.14; ctx.fillStyle = css('--qu'); ctx.fillRect(x0 + (off + j) * cw + 1, y0 - rh + 6, cw - 2, 7 * rh); ctx.globalAlpha = 1; }
+      labs.forEach(function (lab, r) {
+        var y = y0 + r * rh;
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; ctx.fillText(lab, 8, y);
+        for (j = 0; j < shown.length; j++) {
+          var p = shown[j], s = r === 0 ? String(p.ab) : r === 1 ? '+×'.charAt(p.aB) : r === 2 ? (p.eB < 0 ? '·' : '+×'.charAt(p.eB)) : r === 3 ? '+×'.charAt(p.bB) : r === 4 ? String(p.bb) : r === 5 ? (p.keep ? '✓' : '·') : (p.bad ? '✗' : '');
+          font(ctx, phone ? 13 : 14, true); ctx.textAlign = 'center'; ctx.globalAlpha = p.keep ? 1 : 0.55; ctx.fillStyle = r === 2 ? css('--qu') : css('--ink');
+          ctx.fillText(s, x0 + (off + j) * cw + cw / 2, y); ctx.globalAlpha = 1;
+        }
+      });
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(x0 + 0.5, y0 - rh + 5.5, ncol * cw, 7 * rh);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      var ty = y0 + 6 * rh + 26;
+      if (!S.n) put(ctx, tr('还没有发送光子', 'No photon sent yet'), x0 + 8, y0 + 3 * rh, w);
+      put(ctx, tr('有底色的列：两人的基相同，这一位留下', 'Shaded columns: the two bases agree, and the bit is kept'), 8, ty, w);
+      put(ctx, tr('Eve 那一行的「·」：这个光子她没有碰', 'A dot in the row of Eve: she left this photon alone'), 8, ty + 16, w);
+      // the key rate against the error rate, with the expected and the measured point
+      var px0 = (phone ? 0 : lw) + 50, px1 = w - 14, py1 = phone ? ty + 66 : 52, py0 = h - 36, QMAX = 0.35;
+      var PX = function (q) { return px0 + q / QMAX * (px1 - px0 - 6); }, PY = function (r) { return py0 - (r + 0.9) / 1.9 * (py0 - py1 - 4); };
+      var rate = function (q) { return 1 - 2 * bbH(q); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('密钥率 1 − 2h(Q) 随错误率 Q 的变化', 'Key rate 1 − 2h(Q) against the error rate Q'), px0 - 42, py1 - 14, w);
+      axes(ctx, px0, py0, px1, py1);
+      ctx.textAlign = 'right'; [1, 0.5, 0, -0.5].forEach(function (v) { ctx.fillText(num(v, 1), px0 - 5, PY(v) + 4); });
+      ctx.textAlign = 'center'; [0, 0.1, 0.2, 0.3].forEach(function (v) { ctx.fillText(v ? (v * 100).toFixed(0) + '%' : '0', PX(v), py0 + 14); ctx.fillRect(PX(v) - 0.5, py0, 1, 4); });
+      put(ctx, tr('筛选后的错误率 Q', 'error rate Q of the sifted bits'), (px0 + px1) / 2, py0 + 29, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(px0, PY(0)); ctx.lineTo(px1, PY(0)); ctx.stroke();
+      ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(PX(BB_QT), py0); ctx.lineTo(PX(BB_QT), py1 + 16); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center'; put(ctx, '11.0%', PX(BB_QT), py1 + 12, w);
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.8; ctx.beginPath();
+      for (i = 0; i <= 140; i++) { var q = QMAX * i / 140; if (i) ctx.lineTo(PX(q), PY(rate(q))); else ctx.moveTo(PX(q), PY(rate(q))); }
+      ctx.stroke();
+      var qe = e + f / 4 * (1 - 2 * e), n = S.sift, qm = n ? S.err / n : 0, sd = n ? Math.sqrt(qm * (1 - qm) / n) : 0;
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.6; ctx.fillStyle = css('--surface'); ctx.beginPath(); ctx.arc(PX(qe), PY(rate(qe)), 6.5, 0, 7); ctx.fill(); ctx.stroke();
+      if (n) {
+        var ym = PY(rate(qm)), xa = PX(Math.max(0, qm - 2 * sd)), xb = PX(Math.min(QMAX, qm + 2 * sd));
+        ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2;
+        if (xb - xa > 1) { ctx.beginPath(); ctx.moveTo(xa, ym); ctx.lineTo(xb, ym); ctx.moveTo(xa, ym - 5); ctx.lineTo(xa, ym + 5); ctx.moveTo(xb, ym - 5); ctx.lineTo(xb, ym + 5); ctx.stroke(); }
+        ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(PX(Math.min(QMAX, qm)), ym, 4, 0, 7); ctx.fill();
+      }
+      font(ctx, 11);                                               // the key, in the corner the curve never reaches
+      var k1 = tr('预期的 Q', 'expected Q'), k2 = tr('实测的 Q，横线 ±2 个标准误差', 'measured Q, bar: ±2 standard errors');
+      if (ctx.measureText(k2).width + 22 > px1 - PX(BB_QT) - 10) k2 = tr('实测，±2 标准误差', 'measured, ±2 s.e.');
+      var gw = Math.max(ctx.measureText(k1).width, ctx.measureText(k2).width) + 20, gx = px1 - gw - 2, gy = py1 + 40;
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(gx + 6, gy - 4, 5, 0, 7); ctx.stroke();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(gx + 6, gy + 12, 4, 0, 7); ctx.fill();
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; ctx.fillText(k1, gx + 18, gy); ctx.fillText(k2, gx + 18, gy + 16);
+      cv.cv.setAttribute('aria-label', 'BB84: f = ' + fmt(sf.v, 0) + '%, e = ' + fmt(se.v, 1) + '%, ' + tr('已发 ', 'sent ') + lkInt(S.n) + tr(' 个光子，筛选后 ', ' photons, sifted ') + lkInt(n) + tr(' 个，出错 ', ', errors ') + lkInt(S.err));
+      var rows = ['f = ' + fmt(sf.v, 0) + '% · e = ' + fmt(se.v, 1) + '%' + tr(' · 预期的错误率 e + (f/4)(1 − 2e) = ', ' · expected error rate e + (f/4)(1 − 2e) = ') + fmt(qe, 4) + tr(' · 对应的密钥率 ', ' · its key rate ') + (rate(qe) >= 0 ? '+' : '') + num(rate(qe), 4)];
+      if (!S.n) rows.push(tr('点「发 1 个光子」一个一个地看，或者一次发 1,000 个', 'Press “Send 1 photon” to watch them one at a time, or send 1,000 at a go'));
+      else if (!n) rows.push(tr('已发 ', 'Sent ') + lkInt(S.n) + tr(' 个光子 · 还没有一个是两人的基相同的，继续发', S.n === 1 ? ' photon · the bases have not agreed yet; send more' : ' photons · on none of them did the two bases agree; send more'));
+      else {
+        var hi = S.err ? qm + 2 * sd : 3 / n, lo = qm - 2 * sd, rm = rate(qm), verdict;
+        if (n < 100) verdict = tr('结论：筛选后的比特不到 100 个，还下不了结论，多发一些', 'Verdict: fewer than 100 sifted bits, too few to judge; send more');
+        else if (hi < BB_QT) verdict = tr('结论：Q 加上两个标准误差仍低于 11.0%，可以继续：纠错，再做保密放大；按渐近公式，这 ' + lkInt(n) + ' 位里大约能留下 ' + lkInt(Math.floor(n * rm)) + ' 位密钥', 'Verdict: Q plus two standard errors is still below 11.0%, so go on: error correction, then privacy amplification; by the asymptotic formula about ' + lkInt(Math.floor(n * rm)) + ' of these ' + lkInt(n) + ' bits remain as key');
+        else if (lo > BB_QT) verdict = tr('结论：Q 减去两个标准误差仍高于 11.0%，放弃这批密钥', 'Verdict: Q minus two standard errors is still above 11.0%, so this batch is thrown away');
+        else verdict = tr('结论：Q 与 11.0% 相差不到两个标准误差，还分不清，多发一些', 'Verdict: Q is within two standard errors of 11.0%; it cannot be told yet, so send more');
+        rows.push(tr('已发 ', 'Sent ') + lkInt(S.n) + tr(' 个光子 · 筛选后 ', S.n === 1 ? ' photon · sifted ' : ' photons · sifted ') + lkInt(n) + tr(' 个（占 ', ' (a share of ') + fmt(n / S.n, 4) + tr('）· 出错 ', ') · errors ') + lkInt(S.err) + tr(' 个', ''));
+        rows.push(S.err ? 'Q = ' + lkInt(S.err) + '/' + lkInt(n) + ' = ' + fmt(qm, 4) + ' ± ' + fmt(sd, 4) + tr('（± 是一个标准误差）', ' (± is one standard error)')
+          : n < 30 ? tr('Q = 0：' + n + ' 位里没有一个错，但位数太少，说明不了什么', 'Q = 0: no error in ' + n + (n === 1 ? ' bit' : ' bits') + ', but so few bits say little')
+          : tr('Q = 0：' + lkInt(n) + ' 位里没有一个错；按「3 除以 n」的经验法则，真实的 Q 以 95% 的把握低于 ', 'Q = 0: not one error in ' + lkInt(n) + ' bits; by the rule of three, the true Q is below ') + fmt(3 / n, 4) + tr('', ' with 95% confidence'));
+        rows.push(tr('Eve 确知的筛选比特：', 'Sifted bits Eve knows for certain: ') + lkInt(S.known) + tr(' 个，占 ', ', a share of ') + fmt(S.known / n, 4) + tr('（预期 f/2 = ', ' (expected f/2 = ') + fmt(f / 2, 4) + tr('）', ')'));
+        rows.push('h(Q) = ' + fmt(bbH(qm), 4) + tr(' · 密钥率 1 − 2h(Q) = ', ' · key rate 1 − 2h(Q) = ') + (rm >= 0 ? '+' : '') + num(rm, 4));
+        rows.push(verdict);
+      }
+      setRead(out, rows);
+    }
+    function wipe() { S.n = 0; S.sift = 0; S.err = 0; S.known = 0; S.last = []; draw(); }
+    one.addEventListener('click', function () { send(1); draw(); });
+    many.addEventListener('click', function () { send(1000); draw(); });
+    clr.addEventListener('click', wipe);
+    sf.input.addEventListener('input', wipe); se.input.addEventListener('input', wipe);
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 32. Teleportation of one qubit (proposed by Bennett et al., Phys. Rev. Lett. 70, 1895, 1993), in the
+   *     convention of the page and of its Lab B: Alice holds Q, in the unknown state |u⟩, and A; Bob holds B;
+   *     A and B start in |Φ+⟩. Alice applies CNOT (Q the control, A the target), then H on Q, and measures:
+   *     a is the result of A, b that of Q. Each of the four results has probability 1/4 and leaves the qubit of
+   *     Bob in X^a·Z^b|u⟩; he applies X if a = 1, then Z if b = 1. On the Bloch sphere Z takes r = (x, y, z) to
+   *     (−x, −y, z), X to (x, −y, −z) and XZ to (−x, y, −z). The four vectors add up to zero: that is the
+   *     state I/2 Bob holds until the two bits arrive. The fidelity of a state r′ with |u⟩ is (1 + r·r′)/2,
+   *     here 1, cos²θ, sin²θ·cos²φ and sin²θ·sin²φ, whose mean is 1/2 for every |u⟩.
+   * ------------------------------------------------------------------------------------- */
+  var TP_OUT = ['0 0', '0 1', '1 0', '1 1'], TP_NAME = ['|u⟩', 'Z|u⟩', 'X|u⟩', 'XZ|u⟩'];
+  function tpVec(r, k) { return k === 0 ? r : k === 1 ? [-r[0], -r[1], r[2]] : k === 2 ? [r[0], -r[1], -r[2]] : [-r[0], r[1], -r[2]]; }     // k = 2a + b
+  function teleport(box) {
+    var cv = makeCanvas(box, 0.46, 350, 590), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sth = slider(row, '要传的态：θ（°）', 'State to send: θ (°)', 0, 180, 5, 70);
+    var sph = slider(row, '要传的态：φ（°）', 'State to send: φ (°)', 0, 355, 5, 40);
+    var so = select(row, 'Alice 的结果 a b', 'Result a b of Alice', [{ value: 'n', zh: '还没有测', en: 'not measured yet' },
+      { value: '0', label: '0 0' }, { value: '1', label: '0 1' }, { value: '2', label: '1 0' }, { value: '3', label: '1 1' }], 'n');
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var meas = button(row2, 'Alice 测量（随机）', 'Alice measures (at random)');
+    var fix = checkbox(row2, 'Bob 收到两个比特并纠正', 'Bob gets the two bits and corrects', false);
+    var many = button(row2, '重复 1,000 次', 'Repeat 1,000 times'), again = button(row2, '重新开始', 'Start again');
+    var out = readout(box);
+    var S = { cnt: null, mean: 0, se: 0 };
+    function fids() { var th = sth.v * D2R, ph = sph.v * D2R; return [1, Math.pow(Math.cos(th), 2), Math.pow(Math.sin(th) * Math.cos(ph), 2), Math.pow(Math.sin(th) * Math.sin(ph), 2)]; }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, th = sth.v * D2R, ph = sph.v * D2R, r = vsph(th, ph), k = so.value === 'n' ? -1 : Number(so.value), done = k >= 0 && fix.checked, i;
+      sth.out.textContent = fmt(sth.v, 0) + '°'; sph.out.textContent = fmt(sph.v, 0) + '°';
+      ctx.clearRect(0, 0, w, h);
+      var R, ca, cb;
+      if (phone) { R = Math.min(w / 2 - 52, 84); ca = [w / 2, R + 64]; cb = [w / 2, 3 * R + 214]; }
+      else { R = Math.min(w * 0.17, h / 2 - 66); ca = [w * 0.22, h / 2 + 22]; cb = [w * 0.78, h / 2 + 22]; }
+      function head(c, zh, en, zh2, en2) {
+        font(ctx, 12); ctx.fillStyle = css('--ink'); ctx.textAlign = 'center'; put(ctx, tr(zh, en), c[0], c[1] - R - 46, w);
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); put(ctx, tr(zh2, en2), c[0], c[1] - R - 30, w);
+      }
+      function ghost(c, v) {
+        var g = bproj(c[0], c[1], R, v);
+        ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.3; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(g[0], g[1]); ctx.stroke(); ctx.setLineDash([]);
+      }
+      // Alice: the qubit Q
+      if (k < 0) head(ca, 'Alice 的 qubit Q', 'Alice: qubit Q', '粗箭头：要传的态 |u⟩', 'Thick arrow: the state |u⟩ to send');
+      else head(ca, 'Alice 的 qubit Q', 'Alice: qubit Q', '测量后是 |' + (k & 1) + '⟩ · 虚线：原来的 |u⟩', 'Now |' + (k & 1) + '⟩ · dotted: the old |u⟩');
+      bsphere(ctx, ca[0], ca[1], R, w);
+      if (k < 0) barrow(ctx, ca[0], ca[1], R, r, css('--qu'), 3);
+      else { ghost(ca, r); barrow(ctx, ca[0], ca[1], R, [0, 0, (k & 1) ? -1 : 1], css('--ink'), 3); }
+      // Bob: the qubit B
+      if (k < 0) head(cb, 'Bob 的 qubit B', 'Bob: qubit B', '细箭头：四种结果各留下的态', 'Thin arrows: the state each result leaves');
+      else if (done) head(cb, 'Bob 的 qubit B', 'Bob: qubit B', '纠正之后：就是 |u⟩', 'After the correction: it is |u⟩');
+      else head(cb, 'Bob 的 qubit B', 'Bob: qubit B', '粗箭头：现在的态 · 虚线：|u⟩', 'Thick arrow: its state now · dotted: |u⟩');
+      bsphere(ctx, cb[0], cb[1], R, w);
+      if (k < 0) {
+        var tips = [];
+        for (i = 0; i < 4; i++) {
+          var v = tpVec(r, i), same = null;
+          tips.forEach(function (t) { if (Math.hypot(t.v[0] - v[0], t.v[1] - v[1], t.v[2] - v[2]) < 0.12) same = t; });
+          if (same) same.lab += ', ' + TP_OUT[i].replace(' ', ''); else tips.push({ v: v, lab: TP_OUT[i].replace(' ', '') });
+        }
+        tips.forEach(function (t) {
+          var q = bproj(cb[0], cb[1], R, t.v), rt = q[0] >= cb[0];
+          ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.4; arrowTo(ctx, cb[0], cb[1], q[0], q[1], 8);
+          font(ctx, 11, true); ctx.fillStyle = css('--ink'); ctx.textAlign = rt ? 'left' : 'right';
+          put(ctx, t.lab, q[0] + (rt ? 6 : -6), q[1] + (q[1] >= cb[1] ? 13 : -6), w, true);
+        });
+        ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(cb[0], cb[1], 5, 0, 7); ctx.fill();
+      } else {
+        if (!done && k > 0) ghost(cb, r);
+        barrow(ctx, cb[0], cb[1], R, done ? r : tpVec(r, k), css('--qu'), 3);
+      }
+      // between the two: the classical channel
+      var mx = w / 2, my = phone ? ca[1] + R + 52 : h / 2 + 6;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      if (k < 0) { put(ctx, tr('经典信道：', 'Classical channel:'), mx, my - 8, w); put(ctx, tr('两个比特还没有发', 'the two bits not sent yet'), mx, my + 8, w); }
+      else {
+        put(ctx, tr('经典信道', 'Classical channel'), mx, my - 22, w);
+        font(ctx, 15, true); ctx.fillStyle = css('--ink'); put(ctx, 'a b = ' + TP_OUT[k], mx, my, w);
+        ctx.strokeStyle = done ? css('--qu') : css('--ink-3'); ctx.lineWidth = 2;
+        if (phone) arrowTo(ctx, mx, my + 10, mx, my + 34, 9); else arrowTo(ctx, mx - 48, my + 18, mx + 48, my + 18, 9);
+        font(ctx, 11); ctx.fillStyle = css('--ink-2');
+        if (!phone) put(ctx, done ? tr('已送到', 'delivered') : tr('还在路上', 'still on the way'), mx, my + 38, w);
+      }
+      cv.cv.setAttribute('aria-label', tr('隐形传态：θ = ', 'Teleportation: θ = ') + fmt(sth.v, 0) + '°, φ = ' + fmt(sph.v, 0) + '°, ' + (k < 0 ? tr('还没有测量', 'not measured yet') : 'a b = ' + TP_OUT[k] + (done ? tr('，已纠正', ', corrected') : tr('，未纠正', ', not corrected'))));
+      var al = Math.cos(th / 2), re = Math.sin(th / 2) * Math.cos(ph), im = Math.sin(th / 2) * Math.sin(ph), F = fids();
+      var fzh = ['什么都不用做', '做 Z', '做 X', '先做 X 再做 Z'], fen = ['does nothing', 'applies Z', 'applies X', 'applies X, then Z'];
+      var rows = [tr('要传的态：|u⟩ = ', 'State to send: |u⟩ = ') + fmt(al, 4) + '·|0⟩ + (' + num(re, 4) + (im < -0.00005 ? ' − ' : ' + ') + fmt(Math.abs(im), 4) + 'i)·|1⟩ · r = ' + vtxt(r, 3)];
+      if (k < 0) {
+        rows.push(tr('测量之前：Bob 的 qubit 单独看是 I/2，r = (0, 0, 0)（中间的圆点）；怎么测都是一半一半，与 |u⟩ 无关', 'Before the measurement: taken alone, the qubit of Bob is I/2, r = (0, 0, 0) (the dot at the centre); any measurement of it gives half and half, whatever |u⟩ is'));
+        rows.push(tr('四种结果各占 1/4；纠正之前 Bob 的态与 |u⟩ 的保真度：', 'Each of the four results has probability 1/4; fidelity of the state of Bob with |u⟩ before he corrects: ') + [0, 1, 2, 3].map(function (j) { return TP_OUT[j].replace(' ', '') + ': ' + fmt(F[j], 4); }).join(' · '));
+      } else {
+        rows.push(tr('Alice 测得 a b = ' + TP_OUT[k] + '（四种结果各占 1/4）· 她的 Q 现在是 |' + (k & 1) + '⟩，|u⟩ 已经不在她手里', 'Alice finds a b = ' + TP_OUT[k] + ' (each of the four results has probability 1/4) · her Q is now |' + (k & 1) + '⟩, and |u⟩ is no longer in her hands'));
+        rows.push(done ? tr('Bob 收到 ' + TP_OUT[k] + '，' + fzh[k] + '：r = ', 'Bob receives ' + TP_OUT[k] + ' and ' + fen[k] + ': r = ') + vtxt(r, 3) + tr('，与 |u⟩ 的保真度 1.0000', ', fidelity with |u⟩ 1.0000')
+          : tr('Bob 的 qubit 现在是 ' + TP_NAME[k] + '：r = ', 'The qubit of Bob is now ' + TP_NAME[k] + ': r = ') + vtxt(tpVec(r, k), 3) + tr('，与 |u⟩ 的保真度 ', ', fidelity with |u⟩ ') + fmt(F[k], 4) + tr('；两个比特没到，他不知道自己拿到的是哪一个', '; until the two bits arrive he does not know which of the four he holds'));
+      }
+      rows.push(tr('不等那两个比特：四个保真度的平均 (1 + cos²θ + sin²θ)/4 = ', 'Without the two bits: the mean of the four fidelities, (1 + cos²θ + sin²θ)/4 = ') + fmt((F[0] + F[1] + F[2] + F[3]) / 4, 4) + tr('，和随便猜一个态一样', ', the same as for a state picked at random'));
+      rows.push(S.cnt ? tr('1,000 次：', '1,000 runs: ') + [0, 1, 2, 3].map(function (j) { return TP_OUT[j].replace(' ', '') + tr(' 出现 ', ' came up ') + S.cnt[j] + tr(' 次', '×'); }).join(' · ') + tr(' · 不纠正时保真度的平均 ', ' · mean fidelity without correcting ') + fmt(S.mean, 3) + ' ± ' + fmt(S.se, 3) + tr('（一个标准误差）；纠正后每一次都是 1', ' (one standard error); with the correction it is 1 every time')
+        : tr('点「重复 1,000 次」，数一数四种结果各出现多少次', 'Press “Repeat 1,000 times” to count how often each result comes up'));
+      setRead(out, rows);
+    }
+    meas.addEventListener('click', function () { so.value = String(Math.floor(Math.random() * 4)); fix.checked = false; draw(); });
+    many.addEventListener('click', function () {
+      var F = fids(), c = [0, 0, 0, 0], s = 0, s2 = 0, i;
+      for (i = 0; i < 1000; i++) { var j = Math.floor(Math.random() * 4); c[j] += 1; s += F[j]; s2 += F[j] * F[j]; }
+      S.cnt = c; S.mean = s / 1000; S.se = Math.sqrt(Math.max(0, s2 / 1000 - S.mean * S.mean) / 1000); draw();
+    });
+    again.addEventListener('click', function () { so.value = 'n'; fix.checked = false; S.cnt = null; draw(); });
+    function moved() { S.cnt = null; draw(); }
+    sth.input.addEventListener('input', moved); sph.input.addEventListener('input', moved);
+    so.addEventListener('change', draw); fix.addEventListener('change', draw);
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 33. Loss in a fibre, and what cutting the line into segments changes.
+   *     Transmittance of L km at α dB/km: η = 10^(−αL/10). Without a repeater no protocol makes more than
+   *     −log₂(1 − η) ≈ 1.44·η secret bits per pulse (Pirandola et al., Nat. Commun. 8, 15043, 2017).
+   *     Cut into N equal segments, each has transmittance η^(1/N); N = 2 is the √η of twin-field QKD
+   *     (Lucamarini et al., Nature 557, 400, 2018). If every segment delivers a Werner pair of visibility V,
+   *       ρ = V·|Φ+⟩⟨Φ+| + (1 − V)·I/4,
+   *     the N − 1 entanglement swaps leave a Werner pair of visibility V^N: S = 2√2·V^N at the best CHSH
+   *     settings and an error rate Q = (1 − V^N)/2. No memories, no waiting, no purification, no detector
+   *     noise: the sim shows the two scalings, not the rate of a real repeater.
+   * ------------------------------------------------------------------------------------- */
+  function lkInt(x) { return String(Math.round(x)).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+  function lkBig(x) { return x < 1e10 ? lkInt(x) : sci10(x, 2); }
+  function lkBound(eta) { return -Math.log1p(-eta) / Math.LN2; }
+  function lkLen(x) { return Math.abs(x - Math.round(x)) < 1e-9 ? lkInt(x) : fmt(x, 1); }
+  function link(box) {
+    var cv = makeCanvas(box, 0.44, 350, 570), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sl = slider(row, '总距离 L（km）', 'Total distance L (km)', 50, 2000, 50, 1000);
+    var sa = slider(row, '光纤损耗 α（dB/km）', 'Fibre loss α (dB/km)', 0.14, 0.25, 0.01, 0.2);
+    var sn = select(row, '分成几段 N', 'Number of segments N', [1, 2, 4, 8, 16, 32].map(function (x) { return { value: String(x), label: String(x) }; }), '1');
+    var sv = slider(row, '每段纠缠对的 V', 'V of the pair of each segment', 0.9, 1, 0.005, 0.98);
+    var out = readout(box);
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, L = sl.v, al = sa.v, N = Number(sn.value), V = sv.v, i;
+      var db = al * L, lg = -db / 10, eta = Math.pow(10, lg), es = Math.pow(10, lg / N), vn = Math.pow(V, N), Sv = 2 * Math.SQRT2 * vn, Q = (1 - vn) / 2;
+      sl.out.textContent = lkInt(L); sa.out.textContent = fmt(al, 2); sv.out.textContent = fmt(V, 3);
+      ctx.clearRect(0, 0, w, h);
+      // the chain
+      var rx0 = phone ? 14 : w * 0.58 + 16, rx1 = w - 16, cy = 62;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, N === 1 ? tr('一段直达：' + lkInt(L) + ' km', 'One span: ' + lkInt(L) + ' km') : tr(N + ' 段，每段 ' + lkLen(L / N) + ' km，中间 ' + (N - 1) + ' 个站', N + ' segments of ' + lkLen(L / N) + ' km, ' + (N - 1) + (N === 2 ? ' station' : ' stations') + ' between'), rx0, 16, w);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(rx0 + 8, cy); ctx.lineTo(rx1 - 8, cy); ctx.stroke();
+      var sq = N > 16 ? 5 : 8;
+      for (i = 1; i < N; i++) { var nx = rx0 + 8 + (rx1 - rx0 - 16) * i / N; ctx.fillStyle = css('--surface'); ctx.fillRect(nx - sq / 2, cy - sq / 2, sq, sq); ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.2; ctx.strokeRect(nx - sq / 2, cy - sq / 2, sq, sq); }
+      ctx.fillStyle = css('--ink'); ctx.beginPath(); ctx.arc(rx0 + 8, cy, 6, 0, 7); ctx.fill(); ctx.beginPath(); ctx.arc(rx1 - 8, cy, 6, 0, 7); ctx.fill();
+      font(ctx, 12, true); ctx.textAlign = 'center'; ctx.fillText('A', rx0 + 8, cy - 12); ctx.fillText('B', rx1 - 8, cy - 12);
+      // two gauges: S against the bound 2, Q against 11%
+      function gauge(y, text, frac, good, ticks) {
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, text, rx0, y, w);
+        ctx.fillStyle = css('--surface-2'); ctx.fillRect(rx0, y + 8, rx1 - rx0, 14);
+        ctx.fillStyle = good ? css('--qu') : css('--ink-3'); ctx.fillRect(rx0, y + 8, (rx1 - rx0) * Math.max(0, Math.min(1, frac)), 14);
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(rx0 + 0.5, y + 8.5, rx1 - rx0 - 1, 13);
+        ticks.forEach(function (t) {
+          var x = rx0 + (rx1 - rx0) * t[0];
+          ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(x, y + 4); ctx.lineTo(x, y + 26); ctx.stroke();
+          font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = t[2]; put(ctx, t[1], x, y + 40, w);
+        });
+      }
+      gauge(phone ? 100 : Math.round(h * 0.36), 'S = 2√2·V^N = ' + fmt(Sv, 4) + (Sv > 2 ? tr('：高于 2', ': above 2') : tr('：不高于 2', ': not above 2')), Sv / (2 * Math.SQRT2), Sv > 2, [[1 / Math.SQRT2, tr('2：局域模型的上限', '2: the local bound'), 'center'], [1, '2√2', 'right']]);
+      gauge(phone ? 172 : Math.round(h * 0.63), 'Q = (1 − V^N)/2 = ' + fmt(Q, 4) + (Q < BB_QT ? tr('：低于 11%', ': below 11%') : tr('：不低于 11%', ': not below 11%')), Q / 0.5, Q < BB_QT, [[BB_QT / 0.5, tr('11%：密钥率降到 0', '11%: the key rate reaches 0'), 'left'], [1, '50%', 'right']]);
+      // the transmittance of one segment against the total distance, on a logarithmic axis
+      var px0 = 54, px1 = phone ? w - 14 : w * 0.58 - 18, py1 = phone ? 276 : 52, py0 = h - 36, LGMIN = -40;
+      var PX = function (km) { return px0 + km / 2000 * (px1 - px0 - 6); }, PY = function (v) { return py1 + 4 + Math.min(1, v / LGMIN) * (py0 - py1 - 4); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      var t1 = tr('一段的透过率 η^(1/N) 随总距离 L 的变化（纵轴是对数）', 'Transmittance η^(1/N) of one segment against the total distance L (logarithmic axis)');
+      put(ctx, ctx.measureText(t1).width > px1 - 6 ? tr('一段的透过率 η^(1/N)（对数）', 'Transmittance of a segment (log)') : t1, 8, py1 - 14, w);
+      axes(ctx, px0, py0, px1, py1);
+      ctx.textAlign = 'right'; [0, -9, -20, -30, -40].forEach(function (v) { ctx.fillText(v ? pow10(v) : '1', px0 - 5, PY(v) + 4); });
+      ctx.textAlign = 'center'; [0, 500, 1000, 1500, 2000].forEach(function (v) { ctx.fillText(lkInt(v), PX(v), py0 + 14); ctx.fillRect(PX(v) - 0.5, py0, 1, 4); });
+      put(ctx, tr('总距离 L（km）', 'total distance L (km)'), (px0 + px1) / 2, py0 + 29, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(px0, PY(-9)); ctx.lineTo(px1, PY(-9)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.save(); ctx.beginPath(); ctx.rect(px0, py1, px1 - px0, py0 - py1); ctx.clip();
+      var lines = [[1, css('--ink-2'), 1.4, []], [2, css('--ink-2'), 1.4, [6, 4]]];
+      lines.push([N, css('--qu'), 2.6, N === 2 ? [6, 4] : []]);
+      lines.forEach(function (ln) {
+        ctx.strokeStyle = ln[1]; ctx.lineWidth = ln[2]; ctx.setLineDash(ln[3]);
+        ctx.beginPath(); ctx.moveTo(PX(0), PY(0)); ctx.lineTo(PX(2000), py1 + 4 + (-al * 200 / ln[0] / LGMIN) * (py0 - py1 - 4)); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = ln[1]; ctx.beginPath(); ctx.arc(PX(L), py1 + 4 + (lg / ln[0] / LGMIN) * (py0 - py1 - 4), ln[0] === N ? 5 : 3.5, 0, 7); ctx.fill();
+      });
+      ctx.restore();
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(PX(L), py0); ctx.lineTo(PX(L), py1 + 4); ctx.stroke(); ctx.setLineDash([]);
+      var key = [[1, tr('N = 1：直接送', 'N = 1: sent directly'), 'N = 1'], [2, tr('N = 2：√η', 'N = 2: √η'), 'N = 2: √η']];
+      if (N > 2) key.push([N, tr('N = ' + N + '：你选的', 'N = ' + N + ': your choice'), 'N = ' + N]);
+      key.push([0, tr('10⁻⁹：每秒到 1 个光子', '10⁻⁹: 1 photon a second'), tr('10⁻⁹：每秒 1 个', '10⁻⁹: 1 a second')]);
+      var gx = px0 + 10, gy = py0 - 12 - (key.length - 1) * 15;                 // the key, in the corner below every line
+      key.forEach(function (it, ii) {
+        var mine = it[0] === N, yy = gy + ii * 15;
+        ctx.strokeStyle = it[0] === 0 ? css('--ink-3') : mine ? css('--qu') : css('--ink-2'); ctx.lineWidth = it[0] === 0 ? 1 : mine ? 2.6 : 1.4;
+        ctx.setLineDash(it[0] === 0 ? [3, 3] : it[0] === 2 ? [6, 4] : []);
+        ctx.beginPath(); ctx.moveTo(gx, yy - 4); ctx.lineTo(gx + 22, yy - 4); ctx.stroke(); ctx.setLineDash([]);
+        font(ctx, 11); ctx.fillStyle = mine ? css('--qu') : css('--ink-2'); ctx.textAlign = 'left'; ctx.fillText(phone ? it[2] : it[1], gx + 28, yy);
+      });
+      cv.cv.setAttribute('aria-label', tr('光纤链路：L = ', 'Fibre link: L = ') + lkInt(L) + ' km, α = ' + fmt(al, 2) + ' dB/km, N = ' + N + ', V = ' + fmt(V, 3) + ', η = ' + sci10(eta, 3) + ', S = ' + fmt(Sv, 4) + ', Q = ' + fmt(Q, 4));
+      var arr = 1e9 * eta, wait = arr >= 1 ? tr('每秒到 ' + lkBig(arr) + ' 个', lkBig(arr) + ' arrive each second')
+        : 1 / arr < 3.156e7 ? tr('每 ' + lkBig(1 / arr) + ' 秒到 1 个', 'one arrives every ' + lkBig(1 / arr) + ' seconds') : tr('每 ' + lkBig(1 / arr / 3.156e7) + ' 年到 1 个', 'one arrives every ' + lkBig(1 / arr / 3.156e7) + ' years');
+      setRead(out, [
+        'L = ' + lkInt(L) + ' km · α = ' + fmt(al, 2) + ' dB/km' + tr(' · 损耗 ', ' · loss ') + fmt(db, 1) + ' dB · η = 10^(−αL/10) = ' + sci10(eta, 3),
+        tr('源每秒发 10⁹ 个光子：', 'A source of 10⁹ photons a second: ') + wait + tr(' · 不中继的上限 −log₂(1 − η) = ', ' · bound without a repeater, −log₂(1 − η) = ') + sci10(lkBound(eta), 3) + tr(' 比特/脉冲', ' bits per pulse'),
+        N === 1 ? tr('N = 1：没有分段，一段的透过率就是 η', 'N = 1: no cut, so the transmittance of the one segment is η itself')
+          : tr('分成 N = ' + N + ' 段，每段 ' + lkLen(L / N) + ' km：一段的透过率 η^(1/' + N + ') = ', 'Cut into N = ' + N + ' segments of ' + lkLen(L / N) + ' km: transmittance of one segment η^(1/' + N + ') = ') + sci10(es, 3) + tr('，一段的上限 ', ', bound for one segment ') + sci10(lkBound(es), 3) + (N === 2 ? tr('（这就是 √η，双场 QKD 的标度）', ' (this is √η, the scaling of twin-field QKD)') : ''),
+        'V = ' + fmt(V, 3) + (N === 1 ? tr(' · 只有一对，不用交换', ' · one pair, no swap needed') : tr(' · ' + (N - 1) + ' 次纠缠交换之后 V^N = ', ' · after ' + (N - 1) + (N === 2 ? ' entanglement swap' : ' entanglement swaps') + ' V^N = ') + fmt(vn, 4)) + ' · S = ' + fmt(Sv, 4) + ' · Q = ' + fmt(Q, 4),
+        tr('还能违反 Bell 不等式（S > 2）？', 'Still violates the Bell inequality (S > 2)? ') + (Sv > 2 ? tr('能', 'yes') : tr('不能', 'no')) + tr(' · 错误率低于 11%，还能按 1 − 2h(Q) 提取密钥？', ' · error rate below 11%, so that 1 − 2h(Q) still gives a key? ') + (Q < BB_QT ? tr('能，密钥率 ', 'yes, key rate ') + fmt(1 - 2 * bbH(Q), 4) : tr('不能', 'no'))
+      ]);
+    }
+    [sl, sa, sv].forEach(function (s) { s.input.addEventListener('input', draw); });
+    sn.addEventListener('change', draw);
+    lifecycle(box, cv, draw);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr, gates: gates, grover: grover, period: period, transmon: transmon, repcode: repcode, surface: surface, bb84: bb84, teleport: teleport, link: link };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
