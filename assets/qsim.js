@@ -952,7 +952,316 @@
     lifecycle(box, cv, draw);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2 };
+  /* ---------------------------------------------------------------------------------------
+   * 10. A particle in a box of width L with infinitely high walls.
+   *     φ_n(x) = sqrt(2/L)·sin(nπx/L),   E_n = n² h² / (8 m L²)      (OpenStax University Physics 3, Eqs. 7.43, 7.41)
+   *     ψ(x,t) = c₁ φ_n e^{−iE_n t/ħ} + c₂ φ_m e^{−iE_m t/ħ},  c₁ = sqrt(1 − w), c₂ = sqrt(w), w = share of the second state.
+   *     One state alone: |ψ|² never changes. Two states: |ψ|² sways with period T = h / |E_m − E_n|.
+   *     ⟨x⟩, Δx and the probability of the left half are integrated numerically (Simpson, 400 intervals).
+   * ------------------------------------------------------------------------------------- */
+  var HBAR = H / (2 * Math.PI);
+  function boxE(n, L) { return n * n * H * H / (8 * M_E * L * L) / EV; }          // eV; L in metres
+  function boxstates(box) {
+    var cv = makeCanvas(box, 0.5, 340, 630), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sL = slider(row, '盒宽 L（nm）', 'Box width L (nm)', 0.5, 2, 0.1, 1);
+    var sn = slider(row, '第一个定态 n', 'First state n', 1, 6, 1, 1);
+    var sm = slider(row, '第二个定态 m', 'Second state m', 1, 6, 1, 2);
+    var sw = slider(row, '第二个定态的份额（%）', 'Share of the second state (%)', 0, 100, 5, 0);
+    var st = slider(row, '时间 t/T', 'Time t/T', 0, 1, 0.01, 0);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var play = button(row2, '▶ 播放 / 暂停', '▶ Play / pause');
+    var out = readout(box);
+    var S = { t: 0, playing: false }, NG = 400;
+
+    function model() {
+      var L = sL.v * 1e-9, n = sn.v, m = sm.v, w = sw.v / 100;
+      var mixing = n !== m && w > 0 && w < 1, pure = (n !== m && w >= 1) ? m : n;
+      var En = boxE(n, L), Em = boxE(m, L), Ep = boxE(pure, L);
+      var T = H / ((mixing ? Math.abs(Em - En) : Ep) * EV);                         // seconds
+      var c1 = mixing ? Math.sqrt(1 - w) : (pure === n ? 1 : 0), c2 = mixing ? Math.sqrt(w) : (pure === n ? 0 : 1);
+      var th1 = -2 * Math.PI * S.t * En * EV * T / H, th2 = -2 * Math.PI * S.t * Em * EV * T / H;
+      var re = [], im = [], de = [], s0 = 0, s1 = 0, s2 = 0, sl = 0;
+      for (var i = 0; i <= NG; i++) {
+        var u = i / NG, a = c1 * Math.SQRT2 * Math.sin(n * Math.PI * u), b = c2 * Math.SQRT2 * Math.sin(m * Math.PI * u);
+        var r = a * Math.cos(th1) + b * Math.cos(th2), q = a * Math.sin(th1) + b * Math.sin(th2), d = r * r + q * q;
+        re.push(r); im.push(q); de.push(d);
+        var wt = (i === 0 || i === NG) ? 1 : (i % 2 ? 4 : 2);
+        s0 += wt * d; s1 += wt * d * u; s2 += wt * d * u * u;
+        if (i <= NG / 2) sl += ((i === 0 || i === NG / 2) ? 1 : (i % 2 ? 4 : 2)) * d;
+      }
+      var k = 1 / (3 * NG), mean = s1 / s0;
+      return { L: L, n: n, m: m, w: w, mixing: mixing, pure: pure, En: En, Em: Em, Ep: Ep, T: T, re: re, im: im, de: de,
+               norm: s0 * k, mean: mean, dx: Math.sqrt(Math.max(0, s2 / s0 - mean * mean)), left: sl / s0 };
+    }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, M = model();
+      sL.out.textContent = fmt(sL.v, 1); sn.out.textContent = String(M.n); sm.out.textContent = String(M.m); sw.out.textContent = sw.v + '%'; st.out.textContent = fmt(st.v, 2);
+      ctx.clearRect(0, 0, w, h);
+      var pw = phone ? w : w * 0.66, ax0 = 14, ax1 = pw - 14;                        // the two wave panels share an x axis of 0 … 2 nm
+      var a0 = 30, a1 = phone ? 190 : h * 0.5 - 6, b0 = a1 + 34, b1 = phone ? 388 : h - 30;
+      var X = function (u) { return ax0 + ((2 - sL.v) / 2 + u * sL.v) / 2 * (ax1 - ax0); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('实线 Re ψ　虚线 Im ψ', 'Solid: Re ψ   dashed: Im ψ'), ax0, 16, w);
+      put(ctx, tr('概率密度 |ψ|²；三角是平均位置 ⟨x⟩', 'Probability density |ψ|²; the triangle is the mean position ⟨x⟩'), ax0, b0 - 12, w);
+      // walls
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 3;
+      [[a0, a1], [b0, b1]].forEach(function (p) { ctx.beginPath(); ctx.moveTo(X(0), p[0]); ctx.lineTo(X(0), p[1]); ctx.moveTo(X(1), p[0]); ctx.lineTo(X(1), p[1]); ctx.stroke(); });
+      ctx.lineWidth = 1; ctx.strokeStyle = css('--ink-3');
+      var am = (a0 + a1) / 2, sa = (a1 - a0) / 2 / 2.15, sb = (b1 - b0 - 4) / 4.2;
+      ctx.beginPath(); ctx.moveTo(X(0), am); ctx.lineTo(X(1), am); ctx.moveTo(X(0), b1); ctx.lineTo(X(1), b1); ctx.stroke();
+      ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(X(0.5), b0); ctx.lineTo(X(0.5), b1); ctx.stroke(); ctx.setLineDash([]);
+      // Re ψ, Im ψ
+      function trace(arr, y0, sc) { ctx.beginPath(); for (var i = 0; i <= NG; i++) { var y = y0 - arr[i] * sc; if (i) ctx.lineTo(X(i / NG), y); else ctx.moveTo(X(i / NG), y); } }
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1.5; ctx.setLineDash([4, 3]); trace(M.im, am, sa); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 2; trace(M.re, am, sa); ctx.stroke();
+      // |ψ|²
+      trace(M.de, b1, sb); ctx.lineTo(X(1), b1); ctx.lineTo(X(0), b1); ctx.closePath();
+      ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.3; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; trace(M.de, b1, sb); ctx.stroke();
+      var mx = X(M.mean); ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.moveTo(mx, b1 + 3); ctx.lineTo(mx - 6, b1 + 14); ctx.lineTo(mx + 6, b1 + 14); ctx.fill();
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, '0', X(0), b1 + 26, w); put(ctx, 'L = ' + fmt(sL.v, 1) + ' nm', X(1), b1 + 26, pw);
+      // the ladder of energies, 0 … 14 eV
+      var lx0 = (phone ? 0 : pw) + 52, lx1 = w - 96, ly0 = h - 30, ly1 = phone ? 452 : 34, EMAX = 14;
+      var EY = function (e) { return ly0 - e / EMAX * (ly0 - ly1); };
+      axes(ctx, lx0 - 8, ly0, lx1 + 8, ly1);
+      ctx.textAlign = 'right'; [0, 7, 14].forEach(function (e) { ctx.fillText(String(e), lx0 - 13, EY(e) + 4); });
+      var hidden = 0, lastY = 1e9;
+      for (var j = 1; j <= 6; j++) {
+        var e = boxE(j, M.L); if (e > EMAX) { hidden++; continue; }
+        var on = M.mixing ? (j === M.n || j === M.m) : j === M.pure, y = EY(e);
+        ctx.strokeStyle = css(on ? '--qu' : '--ink-3'); ctx.lineWidth = on ? 3 : 1.2; ctx.beginPath(); ctx.moveTo(lx0, y); ctx.lineTo(lx1, y); ctx.stroke();
+        if (lastY - y >= 12 || on) {                                                 // skip a label that would sit on the one below; a lit one moves up instead
+          var yl = Math.min(y, lastY - 12);
+          ctx.fillStyle = css(on ? '--qu' : '--ink-2'); ctx.textAlign = 'left'; put(ctx, 'n = ' + j + ': ' + fmt(e, 3), lx1 + 6, yl + 4, w, on); lastY = yl;
+        }
+      }
+      ctx.textAlign = 'left'; ctx.fillStyle = css('--ink-2');
+      put(ctx, tr('能级 E_n（eV）', 'Levels E_n (eV)') + (hidden ? tr(' · 上面还有 ' + hidden + ' 级 ↑', ' · ' + hidden + ' more above ↑') : ''), lx0 - 8, ly1 - 12, w);
+      cv.cv.setAttribute('aria-label', tr('盒中粒子：n = ', 'Particle in a box: n = ') + M.n + ', L = ' + fmt(sL.v, 1) + ' nm');
+      var dE = Math.abs(M.Em - M.En);
+      setRead(out, [
+        M.mixing ? 'E_n = ' + fmt(M.En, 4) + ' eV · E_m = ' + fmt(M.Em, 4) + ' eV · |E_m − E_n| = ' + fmt(dE, 4) + ' eV'
+                 : 'E_' + M.pure + ' = ' + M.pure + '²·h²/(8mL²) = ' + fmt(M.Ep, 4) + ' eV · ' + tr('节点 ', 'nodes: ') + (M.pure - 1) + ' · λ = 2L/n = ' + fmt(2 * sL.v / M.pure, 3) + ' nm',
+        M.mixing ? 'T = h/|E_m − E_n| = ' + fmt(M.T * 1e15, 3) + ' fs · ' + tr('对应光子的波长 ', 'wavelength of the matching photon ') + fmt(HC_EV_NM / dE, 0) + ' nm'
+                 : 'T = h/E_' + M.pure + ' = ' + fmt(M.T * 1e15, 3) + ' fs' + tr('（箭头转一圈的时间）', ' (the time for the arrows to turn once)'),
+        '⟨x⟩/L = ' + fmt(M.mean, 4) + ' · Δx/L = ' + fmt(M.dx, 4) + ' · ' + tr('在左半边的概率 ', 'probability of the left half ') + fmt(M.left, 4),
+        M.mixing ? tr('两个定态叠加：|ψ|² 以周期 T 来回晃', 'Two stationary states added: |ψ|² sways with period T')
+                 : tr('一个定态：箭头在转，|ψ|² 不随时间变', 'One stationary state: the arrows turn, |ψ|² does not change')
+      ]);
+    }
+    function tick(dt) { if (S.playing) { S.t += dt / 4; st.input.value = (S.t % 1).toFixed(2); } }
+    [sL.input, sn.input, sm.input, sw.input].forEach(function (i) { i.addEventListener('input', draw); });
+    st.input.addEventListener('input', function () { S.t = st.v; draw(); });
+    play.addEventListener('click', function () {
+      if (reduceMotion) { S.t += 0.05; st.input.value = (S.t % 1).toFixed(2); draw(); return; }
+      S.playing = !S.playing; life.kick();
+    });
+    var life = lifecycle(box, cv, draw, tick);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 11. A free Gaussian wave packet of an electron.
+   *     ψ(x,0) = (2πσ₀²)^(−1/4) · exp(−x²/4σ₀²) · exp(i k₀ x):   Δx = σ₀,  Δk = 1/(2σ₀),  Δx·Δp = ħ/2
+   *                                                              (Feynman Lectures Vol. III, Eqs. 16.25–16.34)
+   *     ψ(x,t) = (2πσ₀²)^(−1/4) · z^(−1/2) · exp(−(x − vt)² / (4σ₀² z)) · exp(i k₀ (x − vt/2)),  z = 1 + i t/τ,
+   *     τ = 2mσ₀²/ħ,  v = ħk₀/m,  so  σ(t) = σ₀·sqrt(1 + (t/τ)²)  while |φ(k)|² ∝ exp(−2σ₀²(k − k₀)²) never changes.
+   *     (The closed form is checked against a direct sum of plane waves in Lab B of the lesson.)
+   * ------------------------------------------------------------------------------------- */
+  function packet(box) {
+    var cv = makeCanvas(box, 0.5, 330, 400), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var ss = slider(row, '初始宽度 σ₀（nm）', 'Initial width σ₀ (nm)', 0.05, 0.3, 0.01, 0.1);
+    var sk = slider(row, '平均波数 k₀（nm⁻¹）', 'Mean wave number k₀ (nm⁻¹)', 0, 20, 1, 10);
+    var st = slider(row, '时间 t/τ', 'Time t/τ', 0, 5, 0.05, 0);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var play = button(row2, '▶ 播放 / 暂停', '▶ Play / pause');
+    var out = readout(box);
+    var S = { r: 0, playing: false }, XA = -1, XB = 5, KA = -15, KB2 = 45;
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, s0 = ss.v, k0 = sk.v, r = S.r;
+      ss.out.textContent = fmt(s0, 2); sk.out.textContent = String(k0); st.out.textContent = fmt(r, 2);
+      ctx.clearRect(0, 0, w, h);
+      var sig = s0 * Math.sqrt(1 + r * r), xc = 2 * k0 * s0 * s0 * r, dk = 1 / (2 * s0);           // nm, nm, 1/nm
+      var x0 = 14, x1 = w - 14, t0 = 34, t1 = h * 0.6 - 8, tb = t0 + (t1 - t0) * 0.62, amp = (tb - t0) - 6;
+      var X = function (x) { return x0 + (x - XA) / (XB - XA) * (x1 - x0); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      if (phone) { put(ctx, tr('位置：细线 Re ψ，色块 |ψ|²', 'Position: thin line Re ψ, filled |ψ|²'), x0, 14, w); put(ctx, tr('（都按 t = 0 的峰值归一）', '(both scaled to their peaks at t = 0)'), x0, 28, w); }
+      else put(ctx, tr('位置：细线 Re ψ，色块 |ψ|²（都按 t = 0 的峰值归一）', 'Position: thin line Re ψ, filled |ψ|² (both scaled to their peaks at t = 0)'), x0, 16, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x0, tb); ctx.lineTo(x1, tb); ctx.stroke();
+      ctx.textAlign = 'center';
+      for (var xt = XA; xt <= XB; xt++) { ctx.fillStyle = css('--ink-2'); ctx.fillRect(X(xt) - 0.5, tb, 1, 4); }
+      var dens = function (x) { var d = x - xc; return Math.exp(-d * d / (2 * sig * sig)) / Math.sqrt(1 + r * r); };
+      var rePsi = function (x) { var d = x - xc, q = 1 + r * r; return Math.pow(q, -0.25) * Math.exp(-d * d / (4 * s0 * s0 * q)) * Math.cos(k0 * (x - xc / 2) + d * d * r / (4 * s0 * s0 * q) - Math.atan(r) / 2); };
+      ctx.beginPath(); ctx.moveTo(x0, tb);
+      for (var px = x0; px <= x1; px++) { var xx = XA + (px - x0) / (x1 - x0) * (XB - XA); ctx.lineTo(px, tb - amp * dens(xx)); }
+      ctx.lineTo(x1, tb); ctx.closePath(); ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.3; ctx.fill(); ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.5; ctx.beginPath();
+      for (var p2 = x0; p2 <= x1; p2 += 0.5) { var x2 = XA + (p2 - x0) / (x1 - x0) * (XB - XA), y2 = tb - amp * 0.62 * rePsi(x2); if (p2 === x0) ctx.moveTo(p2, y2); else ctx.lineTo(p2, y2); }
+      ctx.stroke();
+      // tick labels under the wave, then the ±Δx bar
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      for (var xl = XA; xl <= XB; xl++) put(ctx, (xl === XB ? 'x = ' : '') + num(xl, 0) + (xl === XB ? ' nm' : ''), X(xl), t1 + 4, w);
+      var off = xc - sig > XB;
+      if (!off) {
+        var by = t0 + 4, bl = Math.max(x0, X(xc - sig)), br = Math.min(x1, X(xc + sig));
+        ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(bl, by); ctx.lineTo(br, by); ctx.moveTo(bl, by - 4); ctx.lineTo(bl, by + 4); ctx.moveTo(br, by - 4); ctx.lineTo(br, by + 4); ctx.stroke();
+        ctx.fillStyle = css('--qu'); ctx.textAlign = 'left'; put(ctx, '±Δx', br + 6, by + 4, w, true);
+      } else { ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right'; put(ctx, tr('波包已经走出画面 →', 'The packet has left the picture →'), x1, t0 + 8, w, true); }
+      // momentum space
+      var k1y = h - 30, k0y = t1 + 44, K = function (k) { return x0 + (k - KA) / (KB2 - KA) * (x1 - x0); };
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      if (phone) { put(ctx, tr('动量（波数 k）：|φ(k)|²', 'Momentum (wave number k): |φ(k)|²'), x0, k0y - 24, w); put(ctx, tr('（不随时间变）', '(it does not change in time)'), x0, k0y - 10, w); }
+      else put(ctx, tr('动量（波数 k）：|φ(k)|²，不随时间变', 'Momentum (wave number k): |φ(k)|², which does not change in time'), x0, k0y - 10, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x0, k1y); ctx.lineTo(x1, k1y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x0, k1y);
+      for (var pk = x0; pk <= x1; pk++) { var kk = KA + (pk - x0) / (x1 - x0) * (KB2 - KA); ctx.lineTo(pk, k1y - (k1y - k0y - 8) * Math.exp(-2 * s0 * s0 * (kk - k0) * (kk - k0))); }
+      ctx.lineTo(x1, k1y); ctx.closePath(); ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.3; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      [-10, 0, 10, 20, 30, 40].forEach(function (kt) { ctx.fillRect(K(kt) - 0.5, k1y, 1, 4); put(ctx, (kt === 40 ? 'k = ' : '') + num(kt, 0) + (kt === 40 ? ' nm⁻¹' : ''), K(kt), k1y + 16, w); });
+      var ky = k0y + 2; ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(K(k0 - dk), ky); ctx.lineTo(K(k0 + dk), ky); ctx.moveTo(K(k0 - dk), ky - 4); ctx.lineTo(K(k0 - dk), ky + 4); ctx.moveTo(K(k0 + dk), ky - 4); ctx.lineTo(K(k0 + dk), ky + 4); ctx.stroke();
+      ctx.fillStyle = css('--qu'); ctx.textAlign = 'left'; put(ctx, '±Δk', K(k0 + dk) + 6, ky + 4, w, true);
+      cv.cv.setAttribute('aria-label', tr('高斯波包：σ₀ = ', 'Gaussian wave packet: σ₀ = ') + fmt(s0, 2) + ' nm, t/τ = ' + fmt(r, 2));
+      var tau = 2 * M_E * s0 * s0 * 1e-18 / HBAR, v = HBAR * k0 * 1e9 / M_E, ke = HBAR * HBAR * k0 * k0 * 1e18 / (2 * M_E) / EV;
+      setRead(out, [
+        'Δx = σ₀·√(1 + (t/τ)²) = ' + fmt(sig, 4) + ' nm · Δk = 1/(2σ₀) = ' + fmt(dk, 3) + ' nm⁻¹',
+        'Δx·Δk = ' + fmt(sig * dk, 4) + tr('，即 Δx·Δp = ', ', that is, Δx·Δp = ') + fmt(sig * dk, 4) + ' ħ' + (r === 0 ? tr('（下限 ħ/2）', ' (the lower limit ħ/2)') : tr('（大于 ħ/2）', ' (above ħ/2)')),
+        tr('电子：τ = 2mσ₀²/ħ = ', 'Electron: τ = 2mσ₀²/ħ = ') + fmt(tau * 1e15, 4) + ' fs · t = ' + fmt(r * tau * 1e15, 4) + ' fs',
+        'v = ħk₀/m = ' + sci10(v, 3) + ' m/s · ' + tr('动能 ', 'kinetic energy ') + fmt(ke, 3) + ' eV · ' + tr('中心 ', 'centre ') + '⟨x⟩ = v·t = ' + fmt(xc, 4) + ' nm'
+      ]);
+    }
+    // the slider snaps to its step, so the running time lives in S.r and the slider only follows it
+    function tick(dt) { if (S.playing) { S.r = Math.min(5, S.r + dt); st.input.value = S.r.toFixed(2); if (S.r >= 5) S.playing = false; } }
+    [ss.input, sk.input].forEach(function (i) { i.addEventListener('input', function () { S.playing = false; draw(); }); });
+    st.input.addEventListener('input', function () { S.playing = false; S.r = st.v; draw(); });
+    play.addEventListener('click', function () {
+      if (S.r >= 5) S.r = 0;
+      if (reduceMotion) { S.r = Math.min(5, S.r + 0.5); st.input.value = S.r.toFixed(2); draw(); return; }
+      S.playing = !S.playing; life.kick();
+    });
+    var life = lifecycle(box, cv, draw, tick);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 12. An electron of energy E meeting a square barrier of height U₀ and width L (stationary scattering state).
+   *     k = sqrt(2mE)/ħ outside;  inside, the wave number is q = sqrt(2m(E − U₀))/ħ, which is i·κ when E < U₀.
+   *     x < 0:  e^{ikx} + B e^{−ikx};   0 ≤ x ≤ L:  C e^{iqx} + D e^{−iqx};   x > L:  F e^{ikx}.
+   *     Matching ψ and ψ′ at both faces:  F = e^{−ikL} / [cos(qL) − i (k² + q²)/(2kq) · sin(qL)],  T = |F|².
+   *     For E < U₀ this is  T = 1 / [cosh²(κL) + (γ/2)² sinh²(κL)],  γ = κ/k − k/κ     (OpenStax Univ. Physics 3, Eq. 7.80),
+   *     and for κL ≫ 1  T ≈ 16 (E/U₀)(1 − E/U₀) e^{−2κL}                                 (Eq. 7.81).
+   *     Complex numbers are pairs [re, im].
+   * ------------------------------------------------------------------------------------- */
+  function cmul(a, b) { return [a[0] * b[0] - a[1] * b[1], a[0] * b[1] + a[1] * b[0]]; }
+  function cdiv(a, b) { var d = b[0] * b[0] + b[1] * b[1]; return [(a[0] * b[0] + a[1] * b[1]) / d, (a[1] * b[0] - a[0] * b[1]) / d]; }
+  function cexp(a) { var e = Math.exp(a[0]); return [e * Math.cos(a[1]), e * Math.sin(a[1])]; }
+  function cadd(a, b) { return [a[0] + b[0], a[1] + b[1]]; }
+  var K_EV = Math.sqrt(2 * M_E * EV) / HBAR * 1e-9;                 // 5.1232 nm⁻¹: wave number of a 1 eV electron
+  function barrier(E, U0, L) {                                                    // eV, eV, nm
+    if (Math.abs(E - U0) < 1e-9) E = U0 + 1e-9;
+    var k = K_EV * Math.sqrt(E), q = E > U0 ? [K_EV * Math.sqrt(E - U0), 0] : [0, K_EV * Math.sqrt(U0 - E)];
+    var iq = cmul([0, 1], q), ep = cexp([iq[0] * L, iq[1] * L]), em = cexp([-iq[0] * L, -iq[1] * L]);     // e^{±iqL}
+    var cosq = [(ep[0] + em[0]) / 2, (ep[1] + em[1]) / 2], sinq = cdiv([ep[0] - em[0], ep[1] - em[1]], [0, 2]);
+    var ratio = cdiv(cadd([k * k, 0], cmul(q, q)), cmul([2 * k, 0], q));          // (k² + q²)/(2kq)
+    var den = cadd(cosq, cmul([0, -1], cmul(ratio, sinq)));
+    var F = cdiv(cexp([0, -k * L]), den), FeL = cmul(F, cexp([0, k * L])), kq = cdiv([k, 0], q);
+    var C = cmul(cmul(FeL, em), [(1 + kq[0]) / 2, kq[1] / 2]), D = cmul(cmul(FeL, ep), [(1 - kq[0]) / 2, -kq[1] / 2]);
+    var B = [C[0] + D[0] - 1, C[1] + D[1]];
+    function psi(x) {
+      if (x < 0) return cadd(cexp([0, k * x]), cmul(B, cexp([0, -k * x])));
+      if (x <= L) return cadd(cmul(C, cexp([iq[0] * x, iq[1] * x])), cmul(D, cexp([-iq[0] * x, -iq[1] * x])));
+      return cmul(F, cexp([0, k * x]));
+    }
+    return { k: k, q: q, T: F[0] * F[0] + F[1] * F[1], R: B[0] * B[0] + B[1] * B[1], psi: psi };
+  }
+  function tunnel(box) {
+    var cv = makeCanvas(box, 0.5, 340, 656), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sE = slider(row, '电子的能量 E（eV）', 'Energy of the electron E (eV)', 0.1, 10, 0.01, 1);
+    var sU = slider(row, '势垒高度 U₀（eV）', 'Barrier height U₀ (eV)', 1, 8, 0.1, 5);
+    var sLb = slider(row, '势垒宽度 L（nm）', 'Barrier width L (nm)', 0.05, 1.5, 0.01, 0.5);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var logc = checkbox(row2, '|ψ|² 用对数坐标', '|ψ|² on a logarithmic scale', false);
+    var out = readout(box);
+    var S = { ph: 0 }, XA = -1.5, XB = 3;
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, E = sE.v, U0 = sU.v, L = sLb.v, m = barrier(E, U0, L), lg = logc.checked;
+      sE.out.textContent = fmt(E, 2); sU.out.textContent = fmt(U0, 1); sLb.out.textContent = fmt(L, 2);
+      ctx.clearRect(0, 0, w, h);
+      var pw = phone ? w : w * 0.62, x0 = 34, x1 = pw - 12, a0 = 52, a1 = phone ? 200 : h * 0.5 - 16, b0 = a1 + 50, b1 = phone ? 416 : h - 30;   // Re ψ may dip below the axis, so the gap is wide
+      var X = function (x) { return x0 + (x - XA) / (XB - XA) * (x1 - x0); }, EY = function (e) { return a1 - e / 10.5 * (a1 - a0); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('势能（灰）、能量 E（虚线）和 Re ψ', 'Potential energy (grey), the energy E (dashed) and Re ψ'), x0 - 20, 16, w);
+      // the barrier
+      ctx.fillStyle = css('--ink-3'); ctx.globalAlpha = 0.22; ctx.fillRect(X(0), EY(U0), X(L) - X(0), a1 - EY(U0)); ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x0, a1); ctx.lineTo(X(0), a1); ctx.lineTo(X(0), EY(U0)); ctx.lineTo(X(L), EY(U0)); ctx.lineTo(X(L), a1); ctx.lineTo(x1, a1); ctx.stroke();
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right'; [0, 5, 10].forEach(function (e) { ctx.fillText(String(e), x0 - 4, EY(e) + 4); });
+      ctx.textAlign = 'left'; put(ctx, 'eV', 3, a0 + 26, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(x0, EY(E)); ctx.lineTo(x1, EY(E)); ctx.stroke(); ctx.setLineDash([]);
+      // Re ψ drawn on the energy line
+      var cph = Math.cos(S.ph), sph = Math.sin(S.ph), amp = Math.min(22, (a1 - a0) * 0.16), top = 1 + Math.sqrt(m.R);
+      // U₀ sits on top of the barrier, or inside it at the bottom when the wave runs along the top
+      var uTop = EY(U0) - 5, uIn = a1 - 6, hit = function (y) { return y + 2 > EY(E) - amp - 2 && y - 10 < EY(E) + amp + 2; };
+      var uy = (hit(uTop) && !hit(uIn) && X(L) - X(0) >= 20 && a1 - EY(U0) >= 18) ? uIn : uTop;
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center'; put(ctx, 'U₀', (X(0) + X(L)) / 2, uy, pw);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.8; ctx.beginPath();
+      for (var px = x0; px <= x1; px += 0.5) {
+        var z = m.psi(XA + (px - x0) / (x1 - x0) * (XB - XA)), y = EY(E) - amp / top * 2 * (z[0] * cph + z[1] * sph) / 2;
+        if (px === x0) ctx.moveTo(px, y); else ctx.lineTo(px, y);
+      }
+      ctx.stroke();
+      // |ψ|²
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, lg ? tr('|ψ|²（对数坐标；入射波 = 1）', '|ψ|² (logarithmic scale; incoming wave = 1)') : tr('|ψ|²（入射波 = 1）', '|ψ|² (incoming wave = 1)'), x0 - 20, b0 - 10, w);
+      var LO = -10, PY = lg ? function (d) { return b1 - (Math.max(LO, Math.log10(Math.max(d, 1e-300))) - LO) / (1 - LO) * (b1 - b0); } : function (d) { return b1 - d / 4.2 * (b1 - b0); };
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x0, b0); ctx.lineTo(x0, b1); ctx.lineTo(x1, b1); ctx.stroke();
+      ctx.fillStyle = css('--ink-3'); ctx.globalAlpha = 0.16; ctx.fillRect(X(0), b0, X(L) - X(0), b1 - b0); ctx.globalAlpha = 1;
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right';
+      (lg ? [[1, '1'], [1e-5, pow10(-5)], [1e-10, pow10(-10)]] : [[0, '0'], [2, '2'], [4, '4']]).forEach(function (e) { ctx.fillText(e[1], x0 - 4, PY(e[0]) + 4); });
+      ctx.beginPath(); ctx.moveTo(x0, b1);
+      for (var p2 = x0; p2 <= x1; p2 += 0.5) { var z2 = m.psi(XA + (p2 - x0) / (x1 - x0) * (XB - XA)); ctx.lineTo(p2, PY(z2[0] * z2[0] + z2[1] * z2[1])); }
+      ctx.lineTo(x1, b1); ctx.closePath(); ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.3; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      [-1, 0, 1, 2, 3].forEach(function (xt) { ctx.fillRect(X(xt) - 0.5, b1, 1, 4); put(ctx, (xt === 3 ? 'x = ' : '') + num(xt, 0) + (xt === 3 ? ' nm' : ''), X(xt), b1 + 16, pw); });
+      // T against E
+      var gx0 = (phone ? 0 : pw) + 44, gx1 = w - 14, gy0 = h - 34, gy1 = phone ? 462 : 34;
+      var GX = function (e) { return gx0 + e / 10 * (gx1 - gx0); }, GY = function (t) { return gy0 - t * (gy0 - gy1); };
+      axes(ctx, gx0, gy0, gx1, gy1);
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, tr('透射概率 T 随能量 E 的变化', 'Transmission probability T against the energy E'), gx0 - 30, gy1 - 12, w);
+      ctx.textAlign = 'right'; ctx.fillText('0', gx0 - 5, GY(0) + 4); ctx.fillText('1', gx0 - 5, GY(1) + 4);
+      ctx.textAlign = 'center'; [0, 5, 10].forEach(function (e) { ctx.fillText(String(e), GX(e), gy0 + 14); }); ctx.fillText('E (eV)', (gx0 + gx1) / 2 + 30, gy0 + 28);
+      ctx.strokeStyle = css('--ink-3'); ctx.setLineDash([3, 4]); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(GX(U0), gy0); ctx.lineTo(GX(U0), gy1); ctx.moveTo(gx0, GY(1)); ctx.lineTo(gx1, GY(1)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right'; put(ctx, 'U₀', GX(U0) - 4, gy1 + 14, w);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.5; ctx.beginPath();
+      for (var g = gx0; g <= gx1; g += 0.5) { var ee = Math.max(0.005, (g - gx0) / (gx1 - gx0) * 10), tt = barrier(ee, U0, L).T; if (g === gx0) ctx.moveTo(g, GY(tt)); else ctx.lineTo(g, GY(tt)); }
+      ctx.stroke();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(GX(E), GY(m.T), 5, 0, 7); ctx.fill();
+      cv.cv.setAttribute('aria-label', tr('势垒隧穿：E = ', 'Tunnelling through a barrier: E = ') + fmt(E, 2) + ' eV, U₀ = ' + fmt(U0, 1) + ' eV, L = ' + fmt(L, 2) + ' nm');
+      var level = Math.abs(E - U0) < 1e-6, below = E < U0 && !level, kap = m.q[1], showT = function (t) { return t < 0.001 ? sci10(t, 3) : fmt(t, 4); };
+      setRead(out, [
+        level ? tr('E = U₀：势垒里 ψ 既不振荡也不衰减，是一条直线', 'E = U₀: inside the barrier ψ neither oscillates nor decays; it is a straight line')
+              : below ? 'κ = √(2m(U₀ − E))/ħ = ' + fmt(kap, 3) + ' nm⁻¹ · 1/κ = ' + fmt(1 / kap, 4) + ' nm · κL = ' + fmt(kap * L, 2)
+              : tr('势垒里的波数 q = √(2m(E − U₀))/ħ = ', 'Wave number inside the barrier q = √(2m(E − U₀))/ħ = ') + fmt(m.q[0], 3) + ' nm⁻¹ · ' + tr('半波长 ', 'half-wavelength ') + fmt(Math.PI / m.q[0], 3) + ' nm',
+        'T = ' + showT(m.T) + ' · R = ' + showT(m.R) + ' · T + R = ' + fmt(m.T + m.R, 6),
+        level ? tr('这时 T = 1/(1 + (kL/2)²)，k = ', 'Here T = 1/(1 + (kL/2)²), with k = ') + fmt(m.k, 3) + ' nm⁻¹'
+              : below ? tr('厚势垒近似 16·(E/U₀)·(1 − E/U₀)·e^(−2κL) = ', 'Thick-barrier approximation 16·(E/U₀)·(1 − E/U₀)·e^(−2κL) = ') + showT(16 * (E / U0) * (1 - E / U0) * Math.exp(-2 * kap * L))
+              : tr('势垒外的波数 k = ', 'Wave number outside k = ') + fmt(m.k, 3) + ' nm⁻¹ · λ = ' + fmt(2 * Math.PI / m.k, 3) + ' nm',
+        level ? tr('经典粒子：刚好停在势垒顶上。这里有 ', 'A classical particle would just stop on top of the barrier. Here ') + fmt(100 * m.T, 1) + tr('% 穿过去', '% gets through')
+              : below ? (m.T >= 0.001 ? tr('经典粒子：全部弹回。这里有 ', 'A classical particle always bounces back. Here ') + fmt(100 * m.T, 1) + tr('% 穿过去', '% gets through')
+                                      : tr('经典粒子：全部弹回。这里平均每 ', 'A classical particle always bounces back. Here about 1 electron in ') + sci10(1 / m.T, 2) + tr(' 个电子穿过去 1 个', ' gets through'))
+              : m.T > 0.999 ? tr('共振：势垒里正好放下整数个半波长，T = 1', 'Resonance: a whole number of half-wavelengths fits in the barrier, T = 1')
+              : tr('经典粒子：全部越过。这里仍有 ', 'A classical particle always gets over. Here ') + fmt(100 * m.R, 1) + tr('% 被反射', '% is still reflected')
+      ]);
+    }
+    function tick(dt) { S.ph += dt * 2.4; }
+    [sE.input, sU.input, sLb.input].forEach(function (i) { i.addEventListener('input', draw); });
+    logc.addEventListener('change', draw);
+    lifecycle(box, cv, draw, tick);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
