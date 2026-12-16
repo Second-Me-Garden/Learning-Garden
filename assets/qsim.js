@@ -3783,7 +3783,265 @@
     lifecycle(box, cv, draw);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr, gates: gates, grover: grover, period: period, transmon: transmon, repcode: repcode, surface: surface, bb84: bb84, teleport: teleport, link: link };
+  /* ---------------------------------------------------------------------------------------
+   * 34. Ramsey's method of two separated pulses (Degen, Reinhard and Cappellaro, arXiv:1611.02427, Sec. IV.C).
+   *     An atom starts in |0⟩ (north pole). A π/2 pulse about y puts the arrow on the equator at +x; during the
+   *     wait T the atom and the laser drift apart by the phase φ = 2π·δf·T, so the arrow sits at the angle φ on
+   *     the equator; a second π/2 pulse about y maps (x, y, z) → (z, y, −x). Hence z = −cos φ and
+   *       P(|1⟩) = (1 − z)/2 = (1 + cos φ)/2,     full width at half maximum of the centre fringe = 1/(2T).
+   *     One run counts k of N atoms in |1⟩: k is binomial, so k/N scatters by √(P(1 − P)/N) (projection noise).
+   *     At half height the slope is |dP/dφ| = 1/2, which gives δφ = 1/√N and δf = 1/(2π·T·√N).
+   *     Counts are exact Bernoulli draws up to N = 2000 and a clamped normal approximation above.
+   * ------------------------------------------------------------------------------------- */
+  function rmNorm() { var u = 1 - Math.random(), v = Math.random(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); }
+  function rmCount(n, p) {
+    if (p <= 0) return 0;
+    if (p >= 1) return n;
+    if (n <= 2000) { var k = 0, i; for (i = 0; i < n; i++) if (Math.random() < p) k++; return k; }
+    return Math.max(0, Math.min(n, Math.round(n * p + Math.sqrt(n * p * (1 - p)) * rmNorm())));
+  }
+  function rmP(df, T) { return (1 + Math.cos(2 * Math.PI * df * T)) / 2; }
+  function ramsey(box) {
+    var cv = makeCanvas(box, 0.46, 330, 600), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sd = slider(row, '激光与原子的频率差 δf（Hz）', 'Detuning δf of the laser from the atom (Hz)', -2, 2, 0.01, 0.25);
+    var sT = slider(row, '两个脉冲之间的等待 T（s）', 'Wait T between the two pulses (s)', 0.25, 4, 0.25, 1);
+    var sN = select(row, '每轮的原子数 N', 'Atoms per run N', [1, 100, 10000, 1000000].map(function (x) { return { value: String(x), label: lkInt(x) }; }), '100');
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var run = button(row2, '测一轮', 'Run once'), scan = button(row2, '扫一遍（41 个频率）', 'Scan (41 detunings)'), clr = button(row2, '清空', 'Clear');
+    var out = readout(box);
+    var S = { pts: [], last: null };
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, df = sd.v, T = sT.v, N = Number(sN.value), i;
+      var phi = 2 * Math.PI * df * T, P = rmP(df, T), sdv = Math.sqrt(P * (1 - P) / N);
+      sd.out.textContent = num(df, 2) + ' Hz'; sT.out.textContent = fmt(T, 2) + ' s';
+      ctx.clearRect(0, 0, w, h);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('虚线：等待结束时；实线：第二个脉冲之后', 'Dashed: end of the wait; solid: after pulse 2') : tr('虚线箭头：等待结束时（在赤道上转过 φ）；实线箭头：第二个脉冲之后', 'Dashed arrow: at the end of the wait (turned by φ on the equator); solid arrow: after the second pulse'), 8, 16, w);
+      var sw = phone ? w : w * 0.44, sh = phone ? 300 : h, R = Math.min(sw / 2 - 46, sh / 2 - 56), cx = sw / 2, cy = sh / 2 + 14;
+      bsphere(ctx, cx, cy, R, w);
+      var arc = [], steps = Math.max(2, Math.ceil(Math.abs(phi) / 0.05));
+      for (i = 0; i <= steps; i++) arc.push([Math.cos(phi * i / steps), Math.sin(phi * i / steps), 0]);
+      bcurve(ctx, cx, cy, R, arc, css('--ink-2'), 1.6);
+      ctx.setLineDash([5, 4]); barrow(ctx, cx, cy, R, [Math.cos(phi), Math.sin(phi), 0], css('--ink-2'), 1.8); ctx.setLineDash([]);
+      barrow(ctx, cx, cy, R, [0, Math.sin(phi), -Math.cos(phi)], css('--qu'), 3);
+      // the fringe
+      var gx0 = (phone ? 0 : sw) + 44, gx1 = w - 14, gy1 = (phone ? sh : 0) + 50, gy0 = h - 44;
+      var GX = function (d) { return gx0 + (d + 2) / 4 * (gx1 - gx0); }, GY = function (pv) { return gy0 - pv * (gy0 - gy1); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('测到 |1⟩ 的比例', 'Fraction found in |1⟩') : tr('测到 |1⟩ 的比例：曲线是 (1 + cos 2πδfT)/2，圆点是一轮一轮数出来的', 'Fraction found in |1⟩: the curve is (1 + cos 2πδfT)/2, the dots are counted run by run'), gx0 - 36, gy1 - 16, w);
+      axes(ctx, gx0, gy0, gx1, gy1);
+      ctx.textAlign = 'center'; [-2, -1, 0, 1, 2].forEach(function (d) { ctx.fillText(num(d, 0), GX(d), gy0 + 14); ctx.fillRect(GX(d) - 0.5, gy0, 1, 4); });
+      put(ctx, tr('频率差 δf（Hz）', 'detuning δf (Hz)'), (gx0 + gx1) / 2, gy0 + 30, w);
+      ctx.textAlign = 'right'; ctx.fillText('0', gx0 - 5, GY(0) + 4); ctx.fillText('½', gx0 - 5, GY(0.5) + 4); ctx.fillText('1', gx0 - 5, GY(1) + 4);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(gx0, GY(0.5)); ctx.lineTo(gx1, GY(0.5)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath();
+      for (i = 0; i <= 400; i++) { var d = -2 + i / 100, y = GY(rmP(d, T)); if (i) ctx.lineTo(GX(d), y); else ctx.moveTo(GX(d), y); }
+      ctx.stroke();
+      // the width of the centre fringe at half height
+      var hw = 1 / (4 * T);
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(GX(-hw), GY(0.5)); ctx.lineTo(GX(hw), GY(0.5)); ctx.stroke();
+      [-hw, hw].forEach(function (e) { ctx.beginPath(); ctx.moveTo(GX(e), GY(0.5) - 5); ctx.lineTo(GX(e), GY(0.5) + 5); ctx.stroke(); });
+      // the runs so far
+      S.pts.forEach(function (p) { ctx.fillStyle = css('--ink'); ctx.globalAlpha = 0.55; ctx.beginPath(); ctx.arc(GX(p[0]), GY(p[1]), 2.6, 0, 7); ctx.fill(); });
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(GX(df), gy0); ctx.lineTo(GX(df), gy1); ctx.stroke();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(GX(df), GY(P), 5, 0, 7); ctx.fill();
+      cv.cv.setAttribute('aria-label', tr('Ramsey 条纹：δf = ', 'Ramsey fringe: δf = ') + num(df, 2) + ' Hz, T = ' + fmt(T, 2) + ' s, N = ' + lkInt(N) + ', P = ' + fmt(P, 4));
+      var rows = [
+        'φ = 2π·δf·T = ' + num(phi / Math.PI, 3) + 'π · P = (1 + cos φ)/2 = ' + fmt(P, 4),
+        tr('中央条纹的半高全宽 1/(2T) = ', 'Full width of the centre fringe at half height, 1/(2T) = ') + fmt(1 / (2 * T), 4) + ' Hz',
+        sdv < 5e-5 ? tr('一轮 N = ' + lkInt(N) + ' 个原子：这里在条纹的顶或底，数出的比例几乎不散开，但对 δf 的小变化也没有反应', 'One run of N = ' + lkInt(N) + ' atoms: at the top or bottom of a fringe the counted fraction hardly scatters, but it does not respond to a small change of δf either')
+          : tr('一轮 N = ' + lkInt(N) + ' 个原子：数出的比例在 P 上下散开 √(P(1 − P)/N) = ', 'One run of N = ' + lkInt(N) + ' atoms: the counted fraction scatters about P by √(P(1 − P)/N) = ') + fmt(sdv, 4),
+        tr('半高处：相位误差 1/√N = ', 'At half height: phase error 1/√N = ') + fmt(1 / Math.sqrt(N), 4) + tr('，换成频率 1/(2π·T·√N) = ', ', as a frequency 1/(2π·T·√N) = ') + fmt(1 / (2 * Math.PI * T * Math.sqrt(N)), 5) + ' Hz'
+      ];
+      if (S.last) rows.push(tr('上一轮：', 'Last run: ') + lkInt(S.last[0]) + ' / ' + lkInt(S.last[1]) + ' = ' + fmt(S.last[0] / S.last[1], 4) + tr(' · 已画 ', ' · ') + S.pts.length + tr(' 个点', S.pts.length === 1 ? ' dot drawn' : ' dots drawn'));
+      setRead(out, rows);
+    }
+    function one(df) { var N = Number(sN.value), k = rmCount(N, rmP(df, sT.v)); S.pts.push([df, k / N]); if (S.pts.length > 600) S.pts.shift(); S.last = [k, N]; }
+    function wipe() { S.pts = []; S.last = null; draw(); }
+    sd.input.addEventListener('input', draw);
+    sT.input.addEventListener('input', wipe);
+    sN.addEventListener('change', wipe);
+    run.addEventListener('click', function () { one(sd.v); draw(); });
+    scan.addEventListener('click', function () { var i; for (i = 0; i <= 40; i++) one(-2 + i / 10); draw(); });
+    clr.addEventListener('click', wipe);
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 35. The two quantum noises of an interferometer, and squeezing (a toy model).
+   *     Shot noise is flat in frequency and falls as 1/√P with the power P in the arms; radiation-pressure noise
+   *     grows as √P and falls as 1/f². The two are set equal at 43 Hz for P = 350 kW, the figures given by
+   *     Ganapathy et al., Phys. Rev. X 13, 041021 (2023); amplitudes are in units of the shot noise at 350 kW.
+   *     Squeezing by x dB multiplies the noise of one direction (quadrature) by g = 10^(−x/20) and that of the
+   *     other by 1/g. "Phase only" lowers the shot noise and raises the radiation-pressure noise at every
+   *     frequency; "frequency-dependent" turns the ellipse with frequency, by θ = arctan((f×/f)²), so that the
+   *     sum of the two is lowered by g everywhere. Left out: the response of the arm cavities above a few
+   *     hundred hertz, optical loss (real anti-squeezing exceeds the squeezing), and every noise that is not
+   *     quantum (seismic, thermal).
+   * ------------------------------------------------------------------------------------- */
+  function qnAmp(f, P, db, mode) {
+    var shot = Math.sqrt(350 / P), rp = Math.sqrt(P / 350) * (43 / f) * (43 / f), g = Math.pow(10, -db / 20);
+    if (mode === 'phase') { shot *= g; rp /= g; }
+    if (mode === 'fd') { shot *= g; rp *= g; }
+    return [Math.sqrt(shot * shot + rp * rp), shot, rp];
+  }
+  function qnoise(box) {
+    var cv = makeCanvas(box, 0.46, 330, 570), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sp = slider(row, '干涉臂里的光功率（kW）', 'Light power in the arms (kW)', 100, 800, 10, 350);
+    var sq = slider(row, '压缩（dB）', 'Squeezing (dB)', 0, 10, 0.1, 4);
+    var sm = select(row, '怎样压缩', 'Kind of squeezing', [
+      { value: 'none', zh: '不压缩', en: 'none' }, { value: 'phase', zh: '只压相位方向', en: 'phase direction only' }, { value: 'fd', zh: '随频率转动', en: 'turned with frequency' }], 'phase');
+    var out = readout(box);
+    var F0 = 10, F1 = 2000, A0 = 0.2, A1 = 30;
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, P = sp.v, db = sq.v, mode = sm.value, i;
+      var g = Math.pow(10, -db / 20), fx = 43 * Math.sqrt(P / 350), fworse = fx * Math.pow(10, db / 40);
+      sp.out.textContent = fmt(P, 0) + ' kW'; sq.out.textContent = fmt(db, 1) + ' dB';
+      ctx.clearRect(0, 0, w, h);
+      var px0 = 46, px1 = phone ? w - 14 : w * 0.6 - 10, py1 = 46, py0 = (phone ? 330 : h) - 40;
+      var PX = function (f) { return px0 + Math.log(f / F0) / Math.log(F1 / F0) * (px1 - px0); };
+      var PY = function (a) { return py0 - Math.log(Math.max(A0, Math.min(A1, a)) / A0) / Math.log(A1 / A0) * (py0 - py1); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('量子噪声的幅度（两轴都是对数）', 'Quantum noise amplitude (log axes)') : tr('量子噪声的幅度随频率的变化（两轴都是对数；单位：350 kW 不压缩时的散粒噪声）', 'Quantum noise amplitude against frequency (both axes logarithmic; unit: the shot noise at 350 kW without squeezing)'), 8, 16, w);
+      axes(ctx, px0, py0, px1, py1);
+      ctx.textAlign = 'center'; [10, 43, 100, 1000].forEach(function (f) { ctx.fillText(lkInt(f), PX(f), py0 + 14); ctx.fillRect(PX(f) - 0.5, py0, 1, 4); });
+      put(ctx, tr('频率（Hz）', 'frequency (Hz)'), (px0 + px1) / 2, py0 + 30, w);
+      ctx.textAlign = 'right'; [0.3, 1, 3, 10].forEach(function (a) { ctx.fillText(String(a), px0 - 5, PY(a) + 4); ctx.fillRect(px0 - 3, PY(a) - 0.5, 3, 1); });
+      function curve(k, md, col, lw, dash) {
+        ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash); ctx.beginPath();
+        for (i = 0; i <= 160; i++) { var f = F0 * Math.pow(F1 / F0, i / 160), a = qnAmp(f, P, db, md)[k]; if (i) ctx.lineTo(PX(f), PY(a)); else ctx.moveTo(PX(f), PY(a)); }
+        ctx.stroke(); ctx.setLineDash([]);
+      }
+      ctx.save(); ctx.beginPath(); ctx.rect(px0, py1, px1 - px0, py0 - py1); ctx.clip();
+      curve(1, mode, css('--ink-3'), 1.2, [2, 3]); curve(2, mode, css('--ink-3'), 1.2, [6, 4]);
+      curve(0, 'none', css('--ink-2'), 1.4, []);
+      if (mode !== 'none') curve(0, mode, css('--qu'), 2.6, []);
+      ctx.restore();
+      var key = [[css('--ink-2'), 1.4, [], tr('合计，不压缩', 'total, no squeezing')]];
+      if (mode !== 'none') key.push([css('--qu'), 2.6, [], tr('合计，压缩后', 'total, squeezed')]);
+      key.push([css('--ink-3'), 1.2, [2, 3], tr('散粒噪声', 'shot noise')], [css('--ink-3'), 1.2, [6, 4], tr('辐射压噪声', 'radiation pressure')]);
+      var kx = px1 - (phone ? 128 : 150), ky = py1 + 12;                       // the key, in the empty corner at the top right
+      key.forEach(function (it, ii) {
+        ctx.strokeStyle = it[0]; ctx.lineWidth = it[1]; ctx.setLineDash(it[2]); ctx.beginPath(); ctx.moveTo(kx, ky + ii * 15 - 4); ctx.lineTo(kx + 22, ky + ii * 15 - 4); ctx.stroke(); ctx.setLineDash([]);
+        font(ctx, 11); ctx.fillStyle = it[0] === css('--qu') ? css('--qu') : css('--ink-2'); ctx.textAlign = 'left'; ctx.fillText(it[3], kx + 28, ky + ii * 15);
+      });
+      // the noise ellipse at 20 Hz and at 1 kHz: horizontal = amplitude direction, vertical = phase direction
+      var bx0 = phone ? 0 : w * 0.6, bw = (phone ? w : w * 0.4) / 2, by = phone ? 330 + 108 : h / 2 + 10, r0 = Math.min(bw / 2 - 30, 44);
+      [[20, tr('20 Hz', '20 Hz'), tr('要紧的是幅度方向', 'what matters: amplitude')], [1000, tr('1 kHz', '1 kHz'), tr('要紧的是相位方向', 'what matters: phase')]].forEach(function (it, ii) {
+        var cx = bx0 + bw * (ii + 0.5), th = mode === 'fd' ? Math.atan(Math.pow(fx / it[0], 2)) : 0, a = mode === 'none' ? 1 : 1 / g, b = mode === 'none' ? 1 : g;
+        var sc = r0 / Math.max(1.6, Math.pow(10, db / 20));
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(cx - r0 - 8, by); ctx.lineTo(cx + r0 + 8, by); ctx.moveTo(cx, by - r0 - 8); ctx.lineTo(cx, by + r0 + 8); ctx.stroke();
+        ctx.strokeStyle = css('--ink'); ctx.lineWidth = 2.4; ctx.beginPath();
+        if (ii === 0) { ctx.moveTo(cx - r0 - 8, by); ctx.lineTo(cx + r0 + 8, by); } else { ctx.moveTo(cx, by - r0 - 8); ctx.lineTo(cx, by + r0 + 8); }
+        ctx.stroke();
+        ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.2; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.arc(cx, by, sc, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+        ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2.2; ctx.beginPath(); ctx.ellipse(cx, by, a * sc, b * sc, th, 0, 2 * Math.PI); ctx.stroke();
+        font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'center'; put(ctx, it[1], cx, by - r0 - 18, w);
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); put(ctx, it[2], cx, by + r0 + 24, w);
+      });
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, phone ? tr('虚线圆：真空；实线：压缩后', 'Dashed circle: vacuum; solid: squeezed') : tr('虚线圆：真空的涨落；实线：压缩后（横向是幅度，纵向是相位）', 'Dashed circle: vacuum; solid: squeezed (across: amplitude, up: phase)'), bx0 + bw, by + r0 + 42, w);
+      cv.cv.setAttribute('aria-label', tr('量子噪声：功率 ', 'Quantum noise: power ') + fmt(P, 0) + ' kW, ' + fmt(db, 1) + ' dB, ' + mode);
+      function rel(f) { return fmt(qnAmp(f, P, db, mode)[0] / qnAmp(f, P, 0, 'none')[0], 3); }
+      var rows = [
+        'P = ' + fmt(P, 0) + tr(' kW：散粒噪声 ×√(350/P) = ', ' kW: shot noise ×√(350/P) = ') + fmt(Math.sqrt(350 / P), 3) + tr(' · 两种噪声在 f× = 43·√(P/350) = ', ' · the two noises are equal at f× = 43·√(P/350) = ') + fmt(fx, 1) + ' Hz',
+        tr('压缩 ', 'Squeezing by ') + fmt(db, 1) + tr(' dB：被压的方向 ×10^(−dB/20) = ', ' dB: the squeezed direction ×10^(−dB/20) = ') + fmt(g, 3) + tr('，另一个方向 ×', ', the other direction ×') + fmt(1 / g, 3) + tr(' · 对散粒噪声相当于光功率 ×', ' · for the shot noise this equals a power ×') + fmt(Math.pow(10, db / 10), 2)
+      ];
+      if (mode === 'none') rows.push(tr('不压缩：从出口进来的是普通的真空，两个方向的涨落一样大', 'No squeezing: what enters at the output port is ordinary vacuum, with equal fluctuations in both directions'));
+      else rows.push(tr('与同样功率、不压缩相比：20 Hz ×', 'Against the same power without squeezing: 20 Hz ×') + rel(20) + ' · 100 Hz ×' + rel(100) + ' · 1 kHz ×' + rel(1000));
+      if (mode === 'phase') rows.push(db < 0.05 ? tr('0 dB：与不压缩相同', '0 dB: the same as no squeezing') : tr('只压相位：', 'Phase only: ') + fmt(fworse, 1) + tr(' Hz 以下反而比不压缩更吵（f×·10^(dB/40)）', ' Hz and below it is noisier than with no squeezing (f×·10^(dB/40))'));
+      if (mode === 'fd') rows.push(tr('随频率转动：椭圆在 20 Hz 转了 ', 'Turned with frequency: the ellipse is turned by ') + fmt(Math.atan(Math.pow(fx / 20, 2)) / D2R, 1) + tr('°，在 1 kHz 转了 ', '° at 20 Hz and by ') + fmt(Math.atan(Math.pow(fx / 1000, 2)) / D2R, 1) + tr('°；每个频率都安静了同样的倍数', '° at 1 kHz; every frequency is quieter by the same factor'));
+      setRead(out, rows);
+    }
+    [sp, sq].forEach(function (s) { s.input.addEventListener('input', draw); });
+    sm.addEventListener('change', draw);
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 36. The DC SQUID: two Josephson junctions in parallel (Feynman Lectures III, Sec. 21-9).
+   *     Each junction carries J = J₀·sin δ. A flux Φ through the loop makes the two phases differ by
+   *     δ_b − δ_a = 2π·Φ/Φ₀ with Φ₀ = h/2e, so with δ_a = δ₀ − πΦ/Φ₀ and δ_b = δ₀ + πΦ/Φ₀
+   *       J_total = 2J₀·sin δ₀·cos(πΦ/Φ₀),        J_max = 2J₀·|cos(πΦ/Φ₀)|.
+   *     The picture adds the two currents as two arrows of length J₀ that the flux turns apart by ±πΦ/Φ₀.
+   *     Left out: the self-inductance of the loop, unequal junctions, and the electronics that locks a real
+   *     SQUID to one point of the pattern.
+   * ------------------------------------------------------------------------------------- */
+  var SQ_PHI0 = 6.62607015e-34 / (2 * 1.602176634e-19);
+  function sqB(b) {
+    var a = Math.abs(b), u = a >= 1 ? [1, ' T'] : a >= 1e-3 ? [1e3, ' mT'] : a >= 1e-6 ? [1e6, ' μT'] : a >= 1e-9 ? [1e9, ' nT'] : a >= 1e-12 ? [1e12, ' pT'] : [1e15, ' fT'];
+    return a === 0 ? '0 T' : num(b * u[0], 3) + u[1];
+  }
+  function squid(box) {
+    var cv = makeCanvas(box, 0.44, 320, 600), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sx = slider(row, '穿过环的磁通 Φ/Φ₀', 'Flux through the loop, Φ/Φ₀', -2, 2, 0.01, 0.25);
+    var sa = select(row, '环的面积', 'Area of the loop', [{ value: '0.01', label: '0.01 mm²' }, { value: '1', label: '1 mm²' }, { value: '100', label: '100 mm²' }], '1');
+    sa.style.minWidth = '7.5em';
+    var out = readout(box);
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, x = sx.v, A = Number(sa.value) * 1e-6, i;
+      var c = Math.cos(Math.PI * x), im = Math.abs(c);
+      sx.out.textContent = num(x, 2);
+      ctx.clearRect(0, 0, w, h);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('两个结并联；磁通把两支电流的相位拉开', 'Two junctions in parallel; the flux pulls the two phases apart') : tr('两个 Josephson 结并联成一个环；穿过环的磁通把两支电流的相位拉开', 'Two Josephson junctions in parallel form a loop; the flux through it pulls the phases of the two branches apart'), 8, 16, w);
+      // the loop
+      var lw = phone ? w : w * 0.5, lh = phone ? 290 : h, cx = lw * 0.36, cy = lh * 0.52, rw = Math.min(lw * 0.22, 92), rh = Math.min(lh * 0.26, 70);
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 2;
+      ctx.strokeRect(cx - rw, cy - rh, 2 * rw, 2 * rh);
+      ctx.beginPath(); ctx.moveTo(cx - rw - 34, cy); ctx.lineTo(cx - rw, cy); ctx.moveTo(cx + rw, cy); ctx.lineTo(cx + rw + 34, cy); ctx.stroke();
+      [[cy - rh, 'a'], [cy + rh, 'b']].forEach(function (j) {
+        ctx.fillStyle = css('--surface'); ctx.fillRect(cx - 7, j[0] - 7, 14, 14);
+        ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2.2; ctx.beginPath(); ctx.moveTo(cx - 6, j[0] - 6); ctx.lineTo(cx + 6, j[0] + 6); ctx.moveTo(cx - 6, j[0] + 6); ctx.lineTo(cx + 6, j[0] - 6); ctx.stroke();
+        font(ctx, 12, true); ctx.fillStyle = css('--qu'); ctx.textAlign = 'center'; ctx.fillText(j[1], cx, j[0] + (j[1] === 'a' ? -12 : 22));
+      });
+      font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'center';
+      ctx.fillText('Φ = ' + num(x, 2) + ' Φ₀', cx, cy + 4);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, phone ? 'I →' : tr('电流 →', 'current →'), cx - rw - (phone ? 30 : 60), cy - 8, w);
+      // the two arrows and their sum
+      var ax = lw * 0.82, ay = cy, L = Math.min(rh * 0.7, 48), t1 = -Math.PI * x, t2 = Math.PI * x;
+      var p1 = [ax + L * Math.sin(t1), ay - L * Math.cos(t1)], p2 = [p1[0] + L * Math.sin(t2), p1[1] - L * Math.cos(t2)];
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(ax, ay + 2 * L + 4); ctx.lineTo(ax, ay - 2 * L - 4); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = css('--ink-2'); ctx.fillStyle = css('--ink-2'); ctx.lineWidth = 1.8; arrowTo(ctx, ax, ay, p1[0], p1[1], 6); arrowTo(ctx, p1[0], p1[1], p2[0], p2[1], 6);
+      if (im > 0.02) { ctx.strokeStyle = css('--qu'); ctx.fillStyle = css('--qu'); ctx.lineWidth = 3; arrowTo(ctx, ax, ay, p2[0], p2[1], 8); }
+      else { ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(ax, ay, 4, 0, 7); ctx.fill(); }
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, tr('a + b = 合计', 'a + b = total'), ax, (phone ? lh - 14 : ay + 2 * L + 22), w);
+      // the pattern
+      var gx0 = (phone ? 0 : lw) + 46, gx1 = w - 14, gy1 = (phone ? lh : 0) + 50, gy0 = h - 44;
+      var GX = function (v) { return gx0 + (v + 2) / 4 * (gx1 - gx0); }, GY = function (v) { return gy0 - v * (gy0 - gy1); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('最大超导电流 I_max/(2I₀) = |cos(πΦ/Φ₀)|', 'Largest supercurrent, I_max/(2I₀) = |cos(πΦ/Φ₀)|'), gx0 - 38, gy1 - 16, w);
+      axes(ctx, gx0, gy0, gx1, gy1);
+      ctx.textAlign = 'center'; [-2, -1, 0, 1, 2].forEach(function (v) { ctx.fillText(num(v, 0), GX(v), gy0 + 14); ctx.fillRect(GX(v) - 0.5, gy0, 1, 4); });
+      put(ctx, 'Φ/Φ₀', (gx0 + gx1) / 2, gy0 + 30, w);
+      ctx.textAlign = 'right'; ctx.fillText('0', gx0 - 5, GY(0) + 4); ctx.fillText('1', gx0 - 5, GY(1) + 4);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath();
+      for (i = 0; i <= 400; i++) { var v = -2 + i / 100, yy = GY(Math.abs(Math.cos(Math.PI * v))); if (i) ctx.lineTo(GX(v), yy); else ctx.moveTo(GX(v), yy); }
+      ctx.stroke();
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(GX(x), gy0); ctx.lineTo(GX(x), gy1); ctx.stroke();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(GX(x), GY(im), 5, 0, 7); ctx.fill();
+      cv.cv.setAttribute('aria-label', 'SQUID: Φ/Φ₀ = ' + num(x, 2) + ', I_max/(2I₀) = ' + fmt(im, 4));
+      setRead(out, [
+        'Φ = ' + num(x, 2) + ' Φ₀ · Φ₀ = h/2e = ' + sci10(SQ_PHI0, 3) + ' Wb' + tr(' · 两个结的相位相差 2π·Φ/Φ₀ = ', ' · the phases of the two junctions differ by 2π·Φ/Φ₀ = ') + num(360 * x, 1) + '°',
+        'I_max = 2I₀·|cos(πΦ/Φ₀)| = ' + fmt(im, 4) + ' × 2I₀' + (im < 0.02 ? tr('：两支电流正好抵消', ': the two branches cancel') : Math.abs(im - 1) < 5e-4 ? tr('：两支电流同相，加到最大', ': the two branches are in step and add fully') : ''),
+        tr('环的面积 ', 'Loop area ') + sa.value + tr(' mm²：这些磁通相当于磁场 B = Φ/面积 = ', ' mm²: this flux is a field B = Φ/area = ') + sqB(x * SQ_PHI0 / A),
+        tr('磁场每变 Φ₀/面积 = ', 'Each change of the field by Φ₀/area = ') + sqB(SQ_PHI0 / A) + tr('，图样走完一个周期；十分之一个周期是 ', ' takes the pattern through one period; a tenth of a period is ') + sqB(SQ_PHI0 / A / 10)
+      ]);
+    }
+    sx.input.addEventListener('input', draw);
+    sa.addEventListener('change', draw);
+    lifecycle(box, cv, draw);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr, gates: gates, grover: grover, period: period, transmon: transmon, repcode: repcode, surface: surface, bb84: bb84, teleport: teleport, link: link, ramsey: ramsey, qnoise: qnoise, squid: squid };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
