@@ -2977,7 +2977,478 @@
     lifecycle(box, cv, draw);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr, gates: gates, grover: grover, period: period };
+  /* ---------------------------------------------------------------------------------------
+   * 28. The transmon: a Josephson junction with a large capacitor across it
+   *     (Koch et al., Phys. Rev. A 76, 042319, 2007, arXiv:cond-mat/0703002, Eq. 2.1):
+   *       H = 4·E_C·(n − n_g)² − E_J·cos φ
+   *     In the charge basis |n⟩ (n = −30 … +30 Cooper pairs) cos φ joins n to n ± 1 with matrix element 1/2,
+   *     so H is a symmetric tridiagonal matrix: diagonal 4·E_C·(n − n_g)², off-diagonal −E_J/2. Its lowest
+   *     eigenvalues are found by bisection on the Sturm count, as in sim 22; energies are in units of E_C.
+   *     For E_J ≫ E_C: E01 ≈ √(8·E_J·E_C) − E_C and α = E12 − E01 ≈ −E_C (their Eq. 2.11 and 2.12).
+   *     The page's Lab A diagonalises the same matrix with numpy, so the numbers agree.
+   * ------------------------------------------------------------------------------------- */
+  var TM_NCUT = 30;
+  function tmCount(ratio, ng, E) {                // how many eigenvalues lie below E
+    var c = 0, q = 1, t2 = ratio * ratio / 4, n;
+    for (n = -TM_NCUT; n <= TM_NCUT; n++) {
+      q = 4 * (n - ng) * (n - ng) - E - (n > -TM_NCUT ? t2 / q : 0);
+      if (q === 0) q = 1e-300;
+      if (q < 0) c++;
+    }
+    return c;
+  }
+  function tmLevels(ratio, ng, k) {               // the lowest k eigenvalues, in units of E_C
+    var out = [], j, it;
+    for (j = 0; j < k; j++) {
+      var lo = j ? out[j - 1] : -ratio - 1, hi = 4 * (j + 1) * (j + 1) + ratio + 1;
+      for (it = 0; it < 52; it++) { var mid = (lo + hi) / 2; if (tmCount(ratio, ng, mid) > j) hi = mid; else lo = mid; }
+      out.push((lo + hi) / 2);
+    }
+    return out;
+  }
+  /* Labels |0⟩, |1⟩, |2⟩ just above the right end of three lines; two lines closer than 12 px share one label. */
+  function tmLabels(ctx, xs, ys, w, xmax) {
+    font(ctx, 11); ctx.fillStyle = css('--ink');
+    function lab(s, x, y) {                         // beside the end of the line when there is room, else above it
+      if (x + 30 < xmax) { ctx.textAlign = 'left'; put(ctx, s, x + 5, y + 4, w, true); }
+      else { ctx.textAlign = 'right'; put(ctx, s, x, y - 4, w, true); }
+    }
+    lab('|0⟩', xs[0], ys[0]);
+    if (Math.abs(ys[1] - ys[2]) < 13) { ctx.textAlign = 'right'; put(ctx, '|1⟩, |2⟩', Math.max(xs[1], xs[2]), Math.min(ys[1], ys[2]) - 4, w, true); }
+    else { lab('|1⟩', xs[1], ys[1]); lab('|2⟩', xs[2], ys[2]); }
+  }
+  function transmon(box) {
+    var cv = makeCanvas(box, 0.44, 340, 600), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sr = slider(row, '能量比 E_J/E_C', 'Energy ratio E_J/E_C', 1, 100, 1, 50);
+    var sg = slider(row, '偏置电荷 n_g', 'Offset charge n_g', 0, 0.5, 0.01, 0);
+    var sc = slider(row, 'E_C/h（MHz）', 'E_C/h (MHz)', 100, 400, 10, 250);
+    var out = readout(box);
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, r = sr.v, ng = sg.v, ec = sc.v, i, m;
+      var e = tmLevels(r, ng, 3), e01 = e[1] - e[0], e12 = e[2] - e[1];
+      sr.out.textContent = String(r); sg.out.textContent = fmt(ng, 2); sc.out.textContent = String(ec);
+      ctx.clearRect(0, 0, w, h);
+      // left (top on a phone): the potential and the levels
+      var lx0 = 46, lx1 = phone ? w - 12 : w * 0.5 - 18, ly1 = 52, ly0 = phone ? 268 : h - 34;
+      var top = Math.max(r, e[2]), pad = 0.09 * (top + r), ylo = -r - pad * 0.5, yhi = top + pad;
+      var LX = function (ph) { return lx0 + (ph + Math.PI) / (2 * Math.PI) * (lx1 - lx0); }, LY = function (v) { return ly0 - (v - ylo) / (yhi - ylo) * (ly0 - ly1); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      var t1 = tr('实线：势能 −E_J cos φ 和它的能级 · 虚线：抛物线（谐振子）', 'Solid: −E_J cos φ and its levels · dashed: the parabola (harmonic oscillator)');
+      put(ctx, ctx.measureText(t1).width > (phone ? w : lx1) - 10 ? tr('实线：−E_J cos φ · 虚线：抛物线', 'Solid: −E_J cos φ · dashed: parabola') : t1, 8, 16, w);
+      put(ctx, tr('能量（单位 E_C）', 'energy (in units of E_C)'), 8, 36, w);
+      axes(ctx, lx0, ly0, lx1, ly1);
+      ctx.textAlign = 'right'; ctx.fillText(num(-r, 0), lx0 - 5, LY(-r) + 4);
+      if (Math.abs(LY(0) - LY(-r)) > 14) ctx.fillText('0', lx0 - 5, LY(0) + 4);
+      if (LY(0) - LY(r) > 14 && LY(r) > ly1 + 4) ctx.fillText(num(r, 0), lx0 - 5, LY(r) + 4);
+      ctx.textAlign = 'center'; ctx.fillText('−π', LX(-Math.PI) + 6, ly0 + 14); ctx.fillText('0', LX(0), ly0 + 14); ctx.fillText('π', LX(Math.PI) - 4, ly0 + 14);
+      put(ctx, tr('结两侧的相位差 φ', 'phase difference φ across the junction'), (lx0 + lx1) / 2, ly0 + 28, w);
+      ctx.save(); ctx.beginPath(); ctx.rect(lx0, ly1 - 2, lx1 - lx0, ly0 - ly1 + 4); ctx.clip();
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]); ctx.beginPath();
+      for (i = 0; i <= 120; i++) { var ph = -Math.PI + i * Math.PI / 60, vp = -r + r * ph * ph / 2; if (i) ctx.lineTo(LX(ph), LY(vp)); else ctx.moveTo(LX(ph), LY(vp)); }
+      ctx.stroke();
+      for (m = 0; m < 3; m++) {                                  // the equally spaced levels of the parabola
+        var eh = -r + Math.sqrt(8 * r) * (m + 0.5), pt = Math.min(Math.PI, Math.sqrt(2 * (eh + r) / r));
+        ctx.beginPath(); ctx.moveTo(LX(-pt), LY(eh)); ctx.lineTo(LX(pt), LY(eh)); ctx.stroke();
+      }
+      ctx.setLineDash([]); ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.6; ctx.beginPath();
+      for (i = 0; i <= 120; i++) { var ph2 = -Math.PI + i * Math.PI / 60; if (i) ctx.lineTo(LX(ph2), LY(-r * Math.cos(ph2))); else ctx.moveTo(LX(ph2), LY(-r * Math.cos(ph2))); }
+      ctx.stroke();
+      ctx.restore();
+      var xs = [], ys = [];
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2.2;
+      for (m = 0; m < 3; m++) {                                  // the levels of the cosine well, between its turning points
+        var tp = e[m] < r ? Math.acos(Math.max(-1, Math.min(1, -e[m] / r))) : Math.PI;
+        tp = Math.max(tp, 0.22);
+        ctx.beginPath(); ctx.moveTo(LX(-tp), LY(e[m])); ctx.lineTo(LX(tp), LY(e[m])); ctx.stroke();
+        xs.push(LX(tp)); ys.push(LY(e[m]));
+      }
+      tmLabels(ctx, xs, ys, w, lx1);
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1; font(ctx, 11); ctx.fillStyle = css('--ink');
+      if (ys[0] - ys[1] > 18) {
+        arrowTo(ctx, LX(0) - 16, ys[0] - 2, LX(0) - 16, ys[1] + 2, 6); arrowTo(ctx, LX(0) - 16, ys[1] + 2, LX(0) - 16, ys[0] - 2, 6);
+        ctx.fillStyle = css('--ink'); ctx.textAlign = 'right'; put(ctx, 'E01', LX(0) - 22, (ys[0] + ys[1]) / 2 + 4, w, true);
+      }
+      if (ys[1] - ys[2] > 18) {
+        ctx.strokeStyle = css('--ink');
+        arrowTo(ctx, LX(0) + 16, ys[1] - 2, LX(0) + 16, ys[2] + 2, 6); arrowTo(ctx, LX(0) + 16, ys[2] + 2, LX(0) + 16, ys[1] - 2, 6);
+        ctx.fillStyle = css('--ink'); ctx.textAlign = 'left'; put(ctx, 'E12', LX(0) + 22, (ys[1] + ys[2]) / 2 + 4, w, true);
+      }
+      // right (bottom on a phone): the three levels against the offset charge
+      var rx0 = phone ? 46 : w * 0.5 + 52, rx1 = w - 14, ry1 = phone ? 352 : 52, ry0 = h - 34, NG = 20, lev = [], lo = 1e9, hi = -1e9;
+      for (i = 0; i <= NG; i++) { var ee = tmLevels(r, 0.5 * i / NG, 3); lev.push(ee); lo = Math.min(lo, ee[0]); hi = Math.max(hi, ee[2]); }
+      var span = Math.max(hi - lo, 1e-6), RX = function (g) { return rx0 + g * (rx1 - rx0 - 6); }, RY = function (v) { return ry0 - 8 - (v - lo) / span * (ry0 - ry1 - 26); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('同样三个能级随偏置电荷 n_g 的变化', 'The same three levels against the offset charge n_g'), phone ? 8 : rx0 - 44, phone ? ry1 - 26 : 16, w);
+      axes(ctx, rx0, ry0, rx1, ry1);
+      ctx.textAlign = 'right'; ctx.fillText(num(lo, 1), rx0 - 5, RY(lo) + 4); ctx.fillText(num(hi, 1), rx0 - 5, RY(hi) + 4);
+      ctx.textAlign = 'center'; ctx.fillText('0', RX(0), ry0 + 14); ctx.fillText('0.5', RX(0.5), ry0 + 14); ctx.fillText('1', RX(1), ry0 + 14);
+      put(ctx, 'n_g', (RX(0.5) + RX(1)) / 2, ry0 + 28, w);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2;
+      for (m = 0; m < 3; m++) {
+        ctx.beginPath();
+        for (i = 0; i <= 2 * NG; i++) { var gi = i <= NG ? i : 2 * NG - i, yy = RY(lev[gi][m]); if (i) ctx.lineTo(RX(i / (2 * NG)), yy); else ctx.moveTo(RX(0), yy); }
+        ctx.stroke();
+      }
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(RX(ng), ry0); ctx.lineTo(RX(ng), ry1); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = css('--ink');
+      for (m = 0; m < 3; m++) { ctx.beginPath(); ctx.arc(RX(ng), RY(e[m]), 4, 0, 7); ctx.fill(); }
+      tmLabels(ctx, [rx1 - 2, rx1 - 2, rx1 - 2], [RY(lev[0][0]), RY(lev[0][1]), RY(lev[0][2])], w, rx1);
+      // the numbers
+      var e0 = tmLevels(r, 0, 2), eh2 = tmLevels(r, 0.5, 2), disp = Math.abs((eh2[1] - eh2[0]) - (e0[1] - e0[0])) / (e0[1] - e0[0]);
+      var f01 = e01 * ec / 1000, f12 = e12 * ec / 1000, tk = H * f01 * 1e9 / KB, x20 = tk / 0.02, pth = Math.exp(-x20) / (1 + Math.exp(-x20)), sg2 = e12 > e01 ? '+' : '';
+      cv.cv.setAttribute('aria-label', tr('transmon 的能级：E_J/E_C = ', 'Transmon levels: E_J/E_C = ') + r + ', n_g = ' + fmt(ng, 2) + ', E01 = ' + fmt(e01, 4) + ' E_C, E12 = ' + fmt(e12, 4) + ' E_C');
+      setRead(out, [
+        'E_J/E_C = ' + r + ' · n_g = ' + fmt(ng, 2) + ' · E01 = ' + fmt(e01, 4) + ' E_C · E12 = ' + fmt(e12, 4) + ' E_C · α = E12 − E01 = ' + sg2 + num(e12 - e01, 4) + ' E_C',
+        tr('比值很大时的公式：E01 ≈ √(8E_J/E_C) − 1 = ', 'Formula for a large ratio: E01 ≈ √(8E_J/E_C) − 1 = ') + fmt(Math.sqrt(8 * r) - 1, 4) + ' E_C · α ≈ −1 E_C' + tr(' · 抛物线（谐振子）：间距全是 ', ' · parabola (harmonic oscillator): every spacing is ') + fmt(Math.sqrt(8 * r), 4) + ' E_C, α = 0',
+        'E_C/h = ' + ec + ' MHz: f01 = ' + fmt(f01, 4) + ' GHz · f12 = ' + fmt(f12, 4) + ' GHz · α/h = ' + sg2 + num((f12 - f01) * 1000, 1) + ' MHz',
+        'h·f01/k_B = ' + fmt(tk, 4) + ' K' + tr(' · 在 20 mK 热平衡时处在 |1⟩ 的概率（只算最低两级）', ' · chance of |1⟩ in thermal equilibrium at 20 mK (lowest two levels only) ') + (pth < 5e-7 ? sci10(pth, 1) : fmt(pth, 6)),
+        tr('n_g 从 0 变到 0.5 时 E01 的相对变化：', 'Relative change of E01 as n_g goes from 0 to 0.5: ') + (disp < 1e-12 ? tr('小于 ', 'below ') + '10⁻¹²' : sci10(disp, 2))
+      ]);
+    }
+    [sr, sg, sc].forEach(function (s) { s.input.addEventListener('input', draw); });
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 29. The repetition code as a warm-up: one bit sent as d copies (d odd), each copy flipped with
+   *     probability p, read back by majority vote. The vote is wrong when (d + 1)/2 or more copies flip:
+   *       P_fail(d, p) = Σ_{k = (d+1)/2}^{d} C(d, k)·p^k·(1 − p)^(d − k)
+   *     For d = 3 this is 3p²(1 − p) + p³ = 3p² − 2p³, below p exactly when p < 1/2.
+   * ------------------------------------------------------------------------------------- */
+  function rcFail(d, p) {
+    var s = 0, c = 1, k;
+    for (k = 0; k <= d; k++) {
+      if (2 * k > d) s += c * Math.pow(p, k) * Math.pow(1 - p, d - k);
+      c = c * (d - k) / (k + 1);
+    }
+    return s;
+  }
+  function rcShow(x) { return x >= 0.001 ? fmt(x, 6) : sci10(x, 3); }
+  function repcode(box) {
+    var cv = makeCanvas(box, 0.36, 300, 610), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sd = slider(row, '份数 d', 'Copies d', 1, 25, 2, 3);
+    var sp = slider(row, '每份翻转的概率 p（%）', 'Flip probability p of each copy (%)', 0.5, 60, 0.5, 10);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var one = button(row2, '发送一次', 'Send once'), many = button(row2, '发送 10000 次', 'Send 10,000 times'), clr = button(row2, '清零', 'Reset');
+    var out = readout(box);
+    var S = { bits: null, n: 0, k: 0 };
+    function shotOnce(d, p) {
+      var b = [], f = 0, i;
+      for (i = 0; i < d; i++) { var x = Math.random() < p ? 1 : 0; b.push(x); f += x; }
+      S.bits = b; S.n += 1; if (2 * f > d) S.k += 1;
+    }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, d = sd.v, p = sp.v / 100, i, j, pf = rcFail(d, p);
+      sd.out.textContent = String(d); sp.out.textContent = fmt(sp.v, 1) + '%';
+      ctx.clearRect(0, 0, w, h);
+      // the copies
+      var lw = phone ? w : w * 0.46, cw = Math.min(30, (lw - 28) / d), x0 = 14, nf = 0;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      var t1 = tr('逻辑比特 0 抄成 d 份；每份各以概率 p 翻转；接收方按多数表决', 'Logical bit 0 sent as d copies; each flips with probability p; the receiver takes a majority vote');
+      put(ctx, ctx.measureText(t1).width > w - 16 ? tr('0 抄成 d 份，各以概率 p 翻转', 'd copies of 0, each flips with chance p') : t1, 8, 16, w);
+      [tr('发出', 'sent'), tr('收到', 'received')].forEach(function (lab, rowi) {
+        var y = 44 + rowi * 62;
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; ctx.fillText(lab, x0, y);
+        for (j = 0; j < d; j++) {
+          var bit = rowi && S.bits ? S.bits[j] : 0, flipped = rowi === 1 && bit === 1, shown = rowi === 0 || S.bits;
+          ctx.fillStyle = flipped ? css('--qu') : css('--surface'); ctx.strokeStyle = flipped ? css('--qu') : css('--ink-3'); ctx.lineWidth = 1;
+          ctx.fillRect(x0 + j * cw + 1, y + 8, cw - 2, 26); ctx.strokeRect(x0 + j * cw + 1.5, y + 8.5, cw - 3, 25);
+          if (shown) { font(ctx, Math.max(8, Math.min(14, cw - 3)), true); ctx.textAlign = 'center'; ctx.fillStyle = flipped ? css('--surface') : css('--ink'); ctx.fillText(String(bit), x0 + j * cw + cw / 2, y + 26); }
+        }
+      });
+      if (S.bits) for (j = 0; j < d; j++) nf += S.bits[j];
+      font(ctx, 12); ctx.textAlign = 'left'; ctx.fillStyle = css('--ink');
+      var vote = 2 * nf > d ? 1 : 0;
+      put(ctx, !S.bits ? tr('还没有发送', 'Nothing sent yet') : tr('翻转 ' + nf + ' 份 · 多数表决得到 ' + vote + (vote ? ' ✗ 出错' : ' ✓ 正确'), nf + (nf === 1 ? ' copy' : ' copies') + ' flipped · the vote gives ' + vote + (vote ? ' ✗ wrong' : ' ✓ right')), x0, 164, w);
+      // the tally so far: a bar whose coloured part is the fraction of wrong votes; the tick marks the exact probability
+      var bx0 = x0, bx1 = lw - 14, by = 190;
+      ctx.fillStyle = css('--surface'); ctx.fillRect(bx0, by, bx1 - bx0, 18);
+      if (S.n) { ctx.fillStyle = css('--qu'); ctx.fillRect(bx0, by, (bx1 - bx0) * S.k / S.n, 18); }
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(bx0 + 0.5, by + 0.5, bx1 - bx0 - 1, 17);
+      ctx.fillStyle = css('--ink'); ctx.beginPath(); ctx.moveTo(bx0 + (bx1 - bx0) * pf, by + 18); ctx.lineTo(bx0 + (bx1 - bx0) * pf - 5, by + 27); ctx.lineTo(bx0 + (bx1 - bx0) * pf + 5, by + 27); ctx.closePath(); ctx.fill();
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('彩色：出错的 ' + S.k + ' 次（共 ' + S.n + ' 次）· ▲ 精确概率', 'Colour: the ' + S.k + ' wrong of ' + S.n + ' sent · ▲ the exact chance'), bx0, by + 42, w);
+      // the exact failure probability against p
+      var px0 = (phone ? 0 : lw) + 46, px1 = w - 14, py1 = phone ? 286 : 52, py0 = h - 36;
+      var PX = function (v) { return px0 + v / 0.6 * (px1 - px0 - 4); }, PY = function (v) { return py0 - v * (py0 - py1 - 4); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      var t2 = tr('表决出错的概率 · 灰线：d = 1, 3, 5, 9, 25 · 彩色：你选的 d', 'Chance that the vote is wrong · grey: d = 1, 3, 5, 9, 25 · colour: your d');
+      put(ctx, ctx.measureText(t2).width > w - px0 + 30 ? tr('表决出错的概率 · 灰线 d = 1, 3, 5, 9, 25', 'Chance of a wrong vote · grey: d = 1 … 25') : t2, px0 - 38, py1 - 14, w);
+      axes(ctx, px0, py0, px1, py1);
+      ctx.textAlign = 'right'; ctx.fillText('0', px0 - 5, PY(0) + 4); ctx.fillText('0.5', px0 - 5, PY(0.5) + 4); ctx.fillText('1', px0 - 5, PY(1) + 6);
+      ctx.textAlign = 'center';
+      [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6].forEach(function (v) { ctx.fillText(v === 0 ? '0' : Math.round(v * 100) + '%', PX(v), py0 + 14); });
+      put(ctx, tr('每份翻转的概率 p', 'flip probability p of each copy'), (px0 + px1) / 2, py0 + 29, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(PX(0.5), py0); ctx.lineTo(PX(0.5), py1); ctx.moveTo(px0, PY(0.5)); ctx.lineTo(px1, PY(0.5)); ctx.stroke(); ctx.setLineDash([]);
+      [1, 3, 5, 9, 25].concat([d]).forEach(function (dd, idx) {
+        var mine = idx === 5;
+        ctx.strokeStyle = mine ? css('--qu') : css('--ink-3'); ctx.lineWidth = mine ? 2.4 : 1; ctx.beginPath();
+        for (i = 0; i <= 120; i++) { var v = i * 0.005, y = PY(rcFail(dd, v)); if (i) ctx.lineTo(PX(v), y); else ctx.moveTo(PX(v), y); }
+        ctx.stroke();
+      });
+      ctx.fillStyle = css('--ink-3'); ctx.beginPath(); ctx.arc(PX(p), PY(p), 3.5, 0, 7); ctx.fill();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(PX(p), PY(pf), 5, 0, 7); ctx.fill();
+      if (S.n >= 100) {                                           // the measured fraction with a bar of one standard error
+        var fr = S.k / S.n, se = Math.sqrt(Math.max(fr * (1 - fr), 1e-12) / S.n);
+        ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(PX(p), PY(Math.min(1, fr + se))); ctx.lineTo(PX(p), PY(Math.max(0, fr - se))); ctx.stroke();
+        ctx.beginPath(); ctx.arc(PX(p), PY(fr), 7, 0, 7); ctx.stroke();
+      }
+      cv.cv.setAttribute('aria-label', tr('重复码：d = ', 'Repetition code: d = ') + d + ', p = ' + fmt(p, 3) + tr('，表决出错的概率 ', ', chance of a wrong vote ') + rcShow(pf));
+      var t = (d + 1) / 2, lead = 1, cmp;
+      for (i = 0; i < t; i++) lead = lead * (d - i) / (i + 1);
+      lead *= Math.pow(p, t);
+      if (d === 1 || Math.abs(pf - p) < 1e-12) cmp = tr('，和不编码一样', ', the same as a bare bit');
+      else if (pf < p) cmp = tr('，是不编码（p = ' + fmt(p, 3) + '）的 1/' + (p / pf >= 100 ? sci10(p / pf, 2) : fmt(p / pf, 2)), ', ' + (p / pf >= 100 ? sci10(p / pf, 2) : fmt(p / pf, 2)) + ' times smaller than for a bare bit (p = ' + fmt(p, 3) + ')');
+      else cmp = tr('，比不编码（p = ' + fmt(p, 3) + '）还大，是它的 ' + fmt(pf / p, 3) + ' 倍', ', ' + fmt(pf / p, 3) + ' times larger than for a bare bit (p = ' + fmt(p, 3) + ')');
+      var rows = [
+        'd = ' + d + ' · p = ' + fmt(p, 3) + tr(' · 至少 ' + t + ' 份翻转，表决就出错', ' · the vote is wrong when at least ' + t + (t === 1 ? ' copy flips' : ' copies flip')),
+        tr('表决出错的概率（精确）', 'Chance that the vote is wrong (exact) ') + (d === 3 ? '3p² − 2p³ = ' : '= ') + rcShow(pf) + cmp,
+        tr('只留首项：', 'Leading term alone: ') + 'C(' + d + ', ' + t + ')·p^' + t + ' = ' + (lead > 1 ? fmt(lead, 2) + tr('，比 1 还大：p 这么大时这一项不再有意义', ', which is above 1: at so large a p this term means nothing') : rcShow(lead) + tr('（p 很小时才准）', ' (good only when p is small)'))
+      ];
+      if (S.n) {
+        var f2 = S.k / S.n, s2 = Math.sqrt(f2 * (1 - f2) / S.n);
+        rows.push(tr('已发送 ' + S.n + ' 次，表决出错 ' + S.k + ' 次：', 'Sent ' + (S.n === 1 ? 'once' : S.n + ' times') + ', vote wrong ' + (S.k === 1 ? 'once' : S.k + ' times') + ': ') + fmt(f2, 5) + (S.k && S.k < S.n ? ' ± ' + fmt(s2, 5) + tr('（± 是一个标准误差）', ' (± is one standard error)') : ''));
+      } else rows.push(tr('还没有发送', 'Nothing sent yet'));
+      setRead(out, rows);
+    }
+    function restart() { S.bits = null; S.n = 0; S.k = 0; draw(); }
+    sd.input.addEventListener('input', restart); sp.input.addEventListener('input', restart); clr.addEventListener('click', restart);
+    one.addEventListener('click', function () { shotOnce(sd.v, sp.v / 100); draw(); });
+    many.addEventListener('click', function () { var i, d = sd.v, p = sp.v / 100; for (i = 0; i < 10000; i++) shotOnce(d, p); draw(); });
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 30. The rotated surface code under the simplest noise: independent X errors with probability p on
+   *     each data qubit, and checks that are read without error (one round). This is the model of the
+   *     page's Lab B, not the circuit-level noise of a real machine.
+   *     Geometry: data qubit (r, c) has the number r·d + c. Plaquette (i, j), i, j = 0 … d, covers rows
+   *     i − 1, i and columns j − 1, j; it is an X check when i + j is even, else a Z check. The four
+   *     corners are dropped; of the two-qubit plaquettes the top and bottom edges keep the X checks, the
+   *     left and right edges the Z checks. That leaves d² − 1 checks on d² data qubits.
+   *     Decoder (minimum-weight matching, exact for these sizes): the lit Z checks are paired with each
+   *     other or with the top or bottom edge so that the fewest data qubits are flipped. After the
+   *     correction an odd number of X on row 0 is a logical X error.
+   * ------------------------------------------------------------------------------------- */
+  function scBuild(d) {
+    var n = d * d, zc = [], xc = [], i, j, r, c, q, k, s;
+    for (i = 0; i <= d; i++) for (j = 0; j <= d; j++) {
+      var qs = [];
+      for (r = i - 1; r <= i; r++) for (c = j - 1; c <= j; c++) if (r >= 0 && r < d && c >= 0 && c < d) qs.push(r * d + c);
+      if (qs.length < 2) continue;                               // no check on the four corners
+      var isX = (i + j) % 2 === 0;
+      if (qs.length === 2 && ((i === 0 || i === d) !== isX)) continue;
+      (isX ? xc : zc).push({ q: qs, i: i, j: j });
+    }
+    var nz = zc.length, TOP = nz, BOT = nz + 1, owner = [], adj = [], dist = [], path = [], bd = [], bp = [];
+    for (q = 0; q < n; q++) owner.push([]);
+    zc.forEach(function (z, kk) { z.q.forEach(function (qq) { owner[qq].push(kk); }); });
+    for (k = 0; k < nz + 2; k++) adj.push([]);
+    for (q = 0; q < n; q++) {                                    // graph: the Z checks and two edges are nodes, each data qubit is a link
+      var a = owner[q][0], b = owner[q].length === 2 ? owner[q][1] : (q < d ? TOP : BOT);
+      adj[a].push([b, q]); adj[b].push([a, q]);
+    }
+    for (s = 0; s < nz; s++) {                                   // breadth-first search; a path is kept as the bits of an integer
+      var ds = [], ps = [], queue = [s], head = 0;
+      for (k = 0; k < nz + 2; k++) { ds.push(-1); ps.push(0); }
+      ds[s] = 0;
+      while (head < queue.length) {
+        var u = queue[head++];
+        if (u >= nz) continue;                                   // never through an edge
+        for (k = 0; k < adj[u].length; k++) {
+          var v = adj[u][k][0];
+          if (ds[v] < 0) { ds[v] = ds[u] + 1; ps[v] = ps[u] ^ (1 << adj[u][k][1]); queue.push(v); }
+        }
+      }
+      dist.push(ds); path.push(ps);
+      bd.push(Math.min(ds[TOP], ds[BOT])); bp.push(ds[TOP] <= ds[BOT] ? ps[TOP] : ps[BOT]);
+    }
+    function decode(defects) {                                   // → the data qubits to flip, as bits
+      var m = defects.length, full = (1 << m) - 1, W = new Int16Array(full + 1), Cq = new Int32Array(full + 1), mask, jj;
+      for (mask = 1; mask <= full; mask++) {
+        var lowest = 0; while (!((mask >> lowest) & 1)) lowest++;
+        var rest = mask & ~(1 << lowest), di = defects[lowest], wb = W[rest] + bd[di], cb = Cq[rest] ^ bp[di];
+        for (jj = lowest + 1; jj < m; jj++) if ((rest >> jj) & 1) {
+          var r2 = rest & ~(1 << jj), w2 = W[r2] + dist[di][defects[jj]];
+          if (w2 < wb) { wb = w2; cb = Cq[r2] ^ path[di][defects[jj]]; }
+        }
+        W[mask] = wb; Cq[mask] = cb;
+      }
+      return Cq[full];
+    }
+    function syndrome(err) {                                     // bits of err → the lit Z checks, as bits
+      var sy = 0, kk, t, par;
+      for (kk = 0; kk < nz; kk++) { par = 0; for (t = 0; t < zc[kk].q.length; t++) par ^= (err >> zc[kk].q[t]) & 1; sy |= par << kk; }
+      return sy;
+    }
+    function par0(bits) { var x = bits & ((1 << d) - 1), pz = 0; while (x) { pz ^= 1; x &= x - 1; } return pz; }
+    // for every syndrome: the parity on row 0 of the decoder's correction; then count the failing error patterns by weight
+    var NS = 1 << nz, cdec = new Uint8Array(NS), F = [], w;
+    for (s = 0; s < NS; s++) { var df = []; for (k = 0; k < nz; k++) if ((s >> k) & 1) df.push(k); cdec[s] = par0(decode(df)); }
+    var rowsN = NS * 2, cnt = new Float64Array(rowsN * (n + 1)), idx;
+    cnt[0] = 1;
+    for (q = 0; q < n; q++) {
+      var flip = 2 * syndrome(1 << q) + (q < d ? 1 : 0), nxt = cnt.slice();
+      for (idx = 0; idx < rowsN; idx++) for (w = 0; w <= q; w++) { var val = cnt[idx * (n + 1) + w]; if (val) nxt[(idx ^ flip) * (n + 1) + w + 1] += val; }
+      cnt = nxt;
+    }
+    for (w = 0; w <= n; w++) F.push(0);
+    for (idx = 0; idx < rowsN; idx++) if ((idx & 1) !== cdec[idx >> 1]) for (w = 0; w <= n; w++) F[w] += cnt[idx * (n + 1) + w];
+    function fail(p) { var sum = 0, ww; for (ww = 0; ww <= n; ww++) if (F[ww]) sum += F[ww] * Math.pow(p, ww) * Math.pow(1 - p, n - ww); return sum; }
+    return { d: d, n: n, zc: zc, xc: xc, decode: decode, syndrome: syndrome, par0: par0, cdec: cdec, F: F, fail: fail };
+  }
+  var SC = {};
+  function scCode(d) { if (!SC[d]) SC[d] = scBuild(d); return SC[d]; }
+  function scList(bits, n) { var a = [], q; for (q = 0; q < n; q++) if ((bits >> q) & 1) a.push(q); return a; }
+  function surface(box) {
+    var cv = makeCanvas(box, 0.47, 400, 700), ctx = cv.ctx;
+    cv.cv.style.cursor = 'pointer';
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sd = select(row, '码距 d', 'Distance d', [{ value: '3', label: '3' }, { value: '5', label: '5' }], '3');
+    var sp = slider(row, '每个数据 qubit 出 X 错误的概率 p（%）', 'Chance p of an X error on each data qubit (%)', 0.5, 20, 0.5, 5);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var rnd = button(row2, '随机撒错误', 'Random errors'), dec = button(row2, '解码', 'Decode'), many = button(row2, '随机试 10000 次', '10,000 random trials'), clr = button(row2, '清空', 'Clear');
+    var out = readout(box);
+    var S = { err: 0, corr: -1, n: 0, k: 0, geo: null, cross: 0 };
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, d = Number(sd.value), code = scCode(d), c3 = scCode(3), c5 = scCode(5), p = sp.v / 100, i, q;
+      sp.out.textContent = fmt(sp.v, 1) + '%';
+      if (!S.cross) { var lo = 0.03, hi = 0.2; for (i = 0; i < 40; i++) { var mid = (lo + hi) / 2; if (c5.fail(mid) < c3.fail(mid)) lo = mid; else hi = mid; } S.cross = (lo + hi) / 2; }
+      ctx.clearRect(0, 0, w, h);
+      // the lattice
+      var lw = phone ? w : w * 0.47, lh = phone ? 384 : h, side = Math.min(lw - 24, lh - 96), u = side / (d + 1), ox = (lw - side) / 2, oy = 30, rq = Math.min(13, u * 0.26);
+      S.geo = { ox: ox, oy: oy, u: u, d: d };
+      var QX = function (qq) { return ox + (qq % d + 1) * u; }, QY = function (qq) { return oy + (Math.floor(qq / d) + 1) * u; };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      var t1 = tr('点一个数据 qubit（圆圈）放上或拿掉 X 错误；Z 校验旁有奇数个 X 就亮', 'Click a data qubit (circle) to put or remove an X error; a Z check lights when an odd number of its qubits carry an X');
+      put(ctx, ctx.measureText(t1).width > w - 16 ? tr('点圆圈放 X 错误；Z 校验遇奇数个 X 就亮', 'Click a circle: X error. Odd count lights a Z check') : t1, 8, 16, w);
+      var syn = code.syndrome(S.err), shown = S.corr >= 0 ? S.err ^ S.corr : S.err;
+      function plaq(pl, isZ, k) {
+        var lit = isZ && ((syn >> k) & 1), x = ox + pl.j * u, y = oy + pl.i * u;
+        ctx.globalAlpha = lit ? 0.85 : isZ ? 0.16 : 0.1; ctx.fillStyle = isZ ? css('--qu') : css('--ink-3');
+        ctx.beginPath();
+        if (pl.q.length === 4) ctx.rect(x, y, u, u);
+        else if (pl.i === 0) ctx.arc(x + u / 2, y + u, u / 2, Math.PI, 2 * Math.PI);
+        else if (pl.i === d) ctx.arc(x + u / 2, y, u / 2, 0, Math.PI);
+        else if (pl.j === 0) ctx.arc(x + u, y + u / 2, u / 2, Math.PI / 2, 1.5 * Math.PI);
+        else ctx.arc(x, y + u / 2, u / 2, -Math.PI / 2, Math.PI / 2);
+        ctx.fill(); ctx.globalAlpha = 1;
+        var tx = pl.q.length === 4 ? x + u / 2 : pl.j === 0 ? x + u * 0.74 : pl.j === d && pl.i > 0 && pl.i < d ? x + u * 0.26 : x + u / 2;
+        var ty = pl.q.length === 4 ? y + u / 2 : pl.i === 0 ? y + u * 0.74 : pl.i === d ? y + u * 0.26 : y + u / 2;
+        font(ctx, lit ? 12 : 10, true); ctx.textAlign = 'center'; ctx.fillStyle = lit ? css('--surface') : isZ ? css('--qu') : css('--ink-3');
+        ctx.fillText(isZ ? 'Z' : 'X', tx, ty + 4);
+      }
+      code.xc.forEach(function (pl) { plaq(pl, false, 0); });
+      code.zc.forEach(function (pl, k) { plaq(pl, true, k); });
+      for (q = 0; q < code.n; q++) {
+        var isErr = (S.err >> q) & 1, isCor = S.corr >= 0 && ((S.corr >> q) & 1), left = (shown >> q) & 1;
+        ctx.beginPath(); ctx.arc(QX(q), QY(q), rq, 0, 7);
+        ctx.fillStyle = left ? css('--ink') : css('--surface'); ctx.fill();
+        ctx.strokeStyle = isCor ? css('--qu') : css('--ink-2'); ctx.lineWidth = isCor ? 3 : 1.2; ctx.stroke();
+        font(ctx, left || (isErr && isCor) ? Math.min(13, rq + 2) : Math.min(10, rq), true); ctx.textAlign = 'center'; ctx.fillStyle = left ? css('--surface') : isErr && isCor ? css('--qu') : css('--ink-2');
+        ctx.fillText(left ? 'X' : isErr && isCor ? '✓' : String(q), QX(q), QY(q) + (left || (isErr && isCor) ? 4.5 : 3.5));
+      }
+      var errs = scList(S.err, code.n), nlit = scList(syn, code.zc.length).length, verdict = '', vline = '';
+      if (S.corr >= 0) {
+        var resid = S.err ^ S.corr, bad = code.par0(resid);
+        verdict = bad ? tr('✗ 逻辑错误：剩下一条贯通上下的 X 链', '✗ Logical error: an X chain from top to bottom is left') : tr('✓ 纠正成功', '✓ Corrected');
+        vline = tr('解码器翻转 qubit：', 'The decoder flips qubit' + (scList(S.corr, code.n).length === 1 ? ': ' : 's: ')) + (scList(S.corr, code.n).join(', ') || tr('无', 'none')) + tr(' · 剩下的 X：', ' · X left over: ') + (scList(resid, code.n).join(', ') || tr('无', 'none')) +
+          (bad ? tr('：一条从上边到下边的 X 链，这是一个逻辑 X 错误 ✗', ': an X chain from the top edge to the bottom edge, which is a logical X error ✗') : resid ? tr('：正好是 X 校验的乘积，对编码的态没有任何作用 ✓', ': exactly a product of X checks, which does nothing to the encoded state ✓') : tr('：完全纠正 ✓', ': corrected exactly ✓'));
+      } else {
+        verdict = nlit ? tr('亮了 ' + nlit + ' 个 Z 校验，按「解码」', nlit + (nlit === 1 ? ' Z check is lit' : ' Z checks are lit') + ': press Decode') : errs.length ? tr('有 X 错误，却没有校验亮：按「解码」', 'X errors, yet no check is lit: press Decode') : tr('没有错误', 'No error');
+        vline = tr('按「解码」，看解码器怎么猜', 'Press Decode to see what the decoder guesses');
+      }
+      font(ctx, 12); ctx.fillStyle = css('--ink'); ctx.textAlign = 'center'; put(ctx, verdict, lw / 2, oy + side + 14, w);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2');
+      var k1 = tr('实心圆里的 X：留在码上的 X', 'Filled circle: an X left on the code'), k2 = tr('粗圈：解码器翻转过的 qubit', 'thick ring: flipped by the decoder');
+      if (ctx.measureText(k1 + ' · ' + k2).width > lw - 12) { put(ctx, k1, lw / 2, oy + side + 34, w); put(ctx, k2, lw / 2, oy + side + 50, w); }
+      else put(ctx, k1 + ' · ' + k2, lw / 2, oy + side + 36, w);
+      // logical error against p, both distances, exact for this decoder
+      var px0 = (phone ? 0 : lw) + 52, px1 = w - 14, py1 = phone ? lh + 56 : 52, py0 = h - 36, LMIN = Math.log(0.005), LMAX = Math.log(0.2);
+      var PX = function (v) { return px0 + (Math.log(v) - LMIN) / (LMAX - LMIN) * (px1 - px0 - 6); }, PY = function (v) { return py0 - (Math.log10(Math.max(v, 1e-5)) + 5) / 5 * (py0 - py1 - 4); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      var t2 = tr('解码后仍出逻辑错误的概率 ε（这个解码器的精确值；两轴都是对数）', 'Chance ε of a logical error after decoding (exact for this decoder; both axes logarithmic)');
+      put(ctx, ctx.measureText(t2).width > w - px0 + 36 ? tr('逻辑错误概率 ε（对数坐标）', 'Logical error ε (logarithmic axes)') : t2, px0 - 44, py1 - 14, w);
+      axes(ctx, px0, py0, px1, py1);
+      ctx.textAlign = 'right';
+      for (i = -5; i <= 0; i++) ctx.fillText(i === 0 ? '1' : pow10(i), px0 - 5, PY(Math.pow(10, i)) + 4);
+      ctx.textAlign = 'center';
+      [0.005, 0.01, 0.02, 0.05, 0.1, 0.2].forEach(function (v) { ctx.fillText((v * 100) + '%', PX(v), py0 + 14); ctx.fillRect(PX(v) - 0.5, py0, 1, 4); });
+      put(ctx, tr('每个数据 qubit 出错的概率 p', 'error probability p of each data qubit'), (px0 + px1) / 2, py0 + 29, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(PX(0.005), PY(0.005)); ctx.lineTo(PX(0.2), PY(0.2)); ctx.stroke();
+      ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(PX(S.cross), py0); ctx.lineTo(PX(S.cross), py1 + 14); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center'; put(ctx, fmt(S.cross * 100, 2) + '%', PX(S.cross), py1 + 10, w);
+      [c3, c5].forEach(function (cc) {
+        var mine = cc.d === d;
+        ctx.strokeStyle = mine ? css('--qu') : css('--ink-2'); ctx.lineWidth = mine ? 2.4 : 1.3; ctx.beginPath();
+        for (i = 0; i <= 80; i++) { var v = Math.exp(LMIN + i / 80 * (LMAX - LMIN)), y = PY(cc.fail(v)); if (i) ctx.lineTo(PX(v), y); else ctx.moveTo(PX(v), y); }
+        ctx.stroke();
+        ctx.fillStyle = mine ? css('--qu') : css('--ink-2');
+        ctx.beginPath(); ctx.arc(PX(p), PY(cc.fail(p)), mine ? 5 : 3.5, 0, 7); ctx.fill();
+      });
+      var gx = PX(0.2) - (phone ? 124 : 150), gy = PY(1e-5) - 54;                 // the key, in the corner no curve reaches
+      ctx.fillStyle = css('--surface'); ctx.fillRect(gx - 4, gy - 12, PX(0.2) - gx + 4, 52);
+      [['d = 3', 3], ['d = 5', 5], [tr('不编码：ε = p', 'bare qubit: ε = p'), 0]].forEach(function (it, ii) {
+        var mine = it[1] === d, yy = gy + ii * 16;
+        ctx.strokeStyle = it[1] === 0 ? css('--ink-3') : mine ? css('--qu') : css('--ink-2'); ctx.lineWidth = it[1] === 0 ? 1 : mine ? 2.4 : 1.3;
+        if (it[1] === 0) ctx.setLineDash([5, 4]);
+        ctx.beginPath(); ctx.moveTo(gx, yy - 4); ctx.lineTo(gx + 24, yy - 4); ctx.stroke(); ctx.setLineDash([]);
+        font(ctx, 11); ctx.fillStyle = mine ? css('--qu') : css('--ink-2'); ctx.textAlign = 'left'; ctx.fillText(it[0], gx + 30, yy);
+      });
+      if (S.n && S.k) {
+        var fr = S.k / S.n, se = Math.sqrt(fr * (1 - fr) / S.n);
+        ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.moveTo(PX(p), PY(fr + se)); ctx.lineTo(PX(p), PY(Math.max(fr - se, 1e-5))); ctx.stroke();
+        ctx.beginPath(); ctx.arc(PX(p), PY(fr), 7, 0, 7); ctx.stroke();
+      }
+      cv.cv.setAttribute('aria-label', tr('表面码：d = ', 'Surface code: d = ') + d + tr('，X 错误在 qubit ', ', X errors on qubits ') + (errs.join(', ') || tr('无', 'none')) + tr('，亮起的 Z 校验 ', ', Z checks lit: ') + nlit + '. ' + verdict);
+      var tcor = (d - 1) / 2, rows = [
+        'd = ' + d + ': ' + code.n + tr(' 个数据 qubit + ', ' data qubits + ') + (code.n - 1) + tr(' 个校验 = ', ' checks = ') + (2 * code.n - 1) + tr(' 个物理 qubit（2d² − 1）· ' + (tcor === 1 ? '任何 1 个' : '不超过 ' + tcor + ' 个的任何') + ' X 错误都能纠正', ' physical qubits (2d² − 1) · ' + (tcor === 1 ? 'any single X error is' : 'any pattern of up to ' + tcor + ' X errors is') + ' corrected'),
+        tr('X 错误在 qubit：', 'X errors on qubits: ') + (errs.join(', ') || tr('无', 'none')) + tr(' · 亮起的 Z 校验：', ' · Z checks lit: ') + nlit + tr(' 个', ''),
+        vline,
+        'p = ' + fmt(sp.v, 1) + '%: ε₃ = ' + sci10(c3.fail(p), 3) + ' · ε₅ = ' + sci10(c5.fail(p), 3) + tr(' · 两条线在 p ≈ ', ' · the two curves cross at p ≈ ') + fmt(S.cross * 100, 2) + '%' + tr('：低于它，码距大的更好', ': below it the larger distance wins')
+      ];
+      if (S.n) {
+        var f2 = S.k / S.n, s2 = Math.sqrt(f2 * (1 - f2) / S.n);
+        rows.push(tr('d = ' + d + ' 随机试了 ' + S.n + ' 次，逻辑错误 ' + S.k + ' 次：', 'd = ' + d + ': ' + S.n + ' random trials, ' + S.k + (S.k === 1 ? ' logical error: ' : ' logical errors: ')) + (S.k && S.k < S.n ? sci10(f2, 2) + ' ± ' + sci10(s2, 1) + tr('（± 是一个标准误差）', ' (± is one standard error)') : S.k ? '1' : '0'));
+      } else rows.push(tr('还没有做随机试验', 'No random trials yet'));
+      setRead(out, rows);
+    }
+    function wipe() { S.err = 0; S.corr = -1; S.n = 0; S.k = 0; draw(); }
+    sd.addEventListener('change', wipe); clr.addEventListener('click', wipe);
+    sp.input.addEventListener('input', function () { S.n = 0; S.k = 0; draw(); });
+    rnd.addEventListener('click', function () {
+      var code = scCode(Number(sd.value)), p = sp.v / 100, q, e = 0;
+      for (q = 0; q < code.n; q++) if (Math.random() < p) e |= 1 << q;
+      S.err = e; S.corr = -1; draw();
+    });
+    dec.addEventListener('click', function () {
+      var code = scCode(Number(sd.value));
+      S.corr = code.decode(scList(code.syndrome(S.err), code.zc.length)); draw();
+    });
+    many.addEventListener('click', function () {
+      var code = scCode(Number(sd.value)), p = sp.v / 100, t, q, e;
+      for (t = 0; t < 10000; t++) {
+        e = 0; for (q = 0; q < code.n; q++) if (Math.random() < p) e |= 1 << q;
+        S.n += 1; if (code.par0(e) !== code.cdec[code.syndrome(e)]) S.k += 1;
+      }
+      draw();
+    });
+    cv.cv.addEventListener('click', function (ev) {
+      var g = S.geo; if (!g) return;
+      var rc = cv.cv.getBoundingClientRect(), c = Math.round((ev.clientX - rc.left - g.ox) / g.u) - 1, r = Math.round((ev.clientY - rc.top - g.oy) / g.u) - 1;
+      if (r < 0 || c < 0 || r >= g.d || c >= g.d) return;
+      if (Math.hypot(ev.clientX - rc.left - (g.ox + (c + 1) * g.u), ev.clientY - rc.top - (g.oy + (r + 1) * g.u)) > g.u * 0.45) return;
+      S.err ^= 1 << (r * g.d + c); S.corr = -1; draw();
+    });
+    lifecycle(box, cv, draw);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr, gates: gates, grover: grover, period: period, transmon: transmon, repcode: repcode, surface: surface };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
