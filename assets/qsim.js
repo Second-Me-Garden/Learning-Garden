@@ -1619,7 +1619,324 @@
     var life = lifecycle(box, cv, draw, tick);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells };
+  /* ---------------------------------------------------------------------------------------
+   * The Bloch sphere on a canvas, shared by sims 16 and 17. The view is from a little above the equator;
+   * +x comes towards the viewer (slightly to the right), +y runs to the right, +z is up.
+   * ------------------------------------------------------------------------------------- */
+  var D2R = Math.PI / 180, B_AZ = -20 * D2R, B_EL = 16 * D2R;
+  function bproj(cx, cy, R, v) {                  // → [screen x, screen y, depth towards the viewer]
+    var d = v[0] * Math.cos(B_AZ) + v[1] * Math.sin(B_AZ);
+    return [cx + R * (-v[0] * Math.sin(B_AZ) + v[1] * Math.cos(B_AZ)), cy + R * (-v[2] * Math.cos(B_EL) + d * Math.sin(B_EL)), d];
+  }
+  function bcurve(ctx, cx, cy, R, pts, col, lw) { // a curve on the sphere: the near part solid, the far part dashed
+    var run = [], front = null;
+    function flush() {
+      if (run.length < 2) return;
+      ctx.strokeStyle = col; ctx.lineWidth = front ? lw : 1; ctx.setLineDash(front ? [] : [3, 3]); ctx.globalAlpha = front ? 1 : 0.6;
+      ctx.beginPath(); run.forEach(function (q, i) { if (i) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }); ctx.stroke();
+    }
+    pts.forEach(function (v) {
+      var q = bproj(cx, cy, R, v), f = q[2] >= 0;
+      run.push(q);
+      if (front !== null && f !== front) { flush(); run = [q]; }
+      front = f;
+    });
+    flush(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+  }
+  function bsphere(ctx, cx, cy, R, w) {
+    ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.3; ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.stroke();
+    var eq = [], i;
+    for (i = 0; i <= 96; i++) eq.push([Math.cos(i / 96 * 2 * Math.PI), Math.sin(i / 96 * 2 * Math.PI), 0]);
+    bcurve(ctx, cx, cy, R, eq, css('--ink-3'), 1.2);
+    font(ctx, 11, true);
+    [[1, 0, 0, 'x', 3, 13], [0, 1, 0, 'y', 6, 4], [0, 0, 1, 'z', 6, 0]].forEach(function (a) {
+      var q = bproj(cx, cy, R, [1.14 * a[0], 1.14 * a[1], 1.14 * a[2]]), o = bproj(cx, cy, R, [-1.14 * a[0], -1.14 * a[1], -1.14 * a[2]]);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
+      ctx.fillStyle = css('--ink-3'); ctx.textAlign = 'left'; put(ctx, a[3], q[0] + a[4], q[1] + a[5], w);
+    });
+    var np = bproj(cx, cy, R, [0, 0, 1]), sp = bproj(cx, cy, R, [0, 0, -1]);
+    ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right';
+    put(ctx, '|0⟩', np[0] - 12, np[1] - 6, w); put(ctx, '|1⟩', sp[0] - 12, sp[1] + 15, w);
+  }
+  function barrow(ctx, cx, cy, R, v, col, lw) {   // an arrow from the centre to the point v
+    var q = bproj(cx, cy, R, v);
+    ctx.strokeStyle = col; ctx.lineWidth = lw; arrowTo(ctx, cx, cy, q[0], q[1], 10);
+    return q;
+  }
+  function vdot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+  function vcross(a, b) { return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]; }
+  function vsph(th, ph) { return [Math.sin(th) * Math.cos(ph), Math.sin(th) * Math.sin(ph), Math.cos(th)]; }
+  function vtxt(v, d) { return '(' + num(v[0], d) + ', ' + num(v[1], d) + ', ' + num(v[2], d) + ')'; }
+
+  /* ---------------------------------------------------------------------------------------
+   * 16. One qubit on the Bloch sphere: a state and measurements on it.
+   *     |ψ⟩ = cos(θ/2)|0⟩ + e^{iφ} sin(θ/2)|1⟩   ↔   r = (sin θ cos φ, sin θ sin φ, cos θ)
+   *     Measuring along a unit vector n gives +1 with probability (1 + n·r)/2 and −1 otherwise, and leaves the
+   *     state at +n or −n (Feynman Lectures III, ch. 6 and 10–11 for spin one-half). “Measure once” acts on the
+   *     present state, so a series such as z, x, z can be done by hand; results are drawn with Math.random().
+   * ------------------------------------------------------------------------------------- */
+  function bloch(box) {
+    var cv = makeCanvas(box, 0.46, 330, 600), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sth = slider(row, '制备的态：θ（°）', 'Prepared state: θ (°)', 0, 180, 5, 60);
+    var sph = slider(row, '制备的态：φ（°）', 'Prepared state: φ (°)', 0, 355, 5, 90);
+    var ax = select(row, '测量方向 n', 'Direction of measurement n', [
+      { value: 'z', label: 'z' }, { value: 'x', label: 'x' }, { value: 'y', label: 'y' },
+      { value: 't', zh: '斜向（θ = 45°，φ = 30°）', en: 'tilted (θ = 45°, φ = 30°)' }], 'z');
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var one = button(row2, '对现在的态测 1 次', 'Measure the present state once');
+    var many = button(row2, '重新制备 1000 份，各测 1 次', 'Prepare 1000 fresh copies, measure each once');
+    var prep = button(row2, '重新制备', 'Prepare again');
+    var out = readout(box);
+    var S = { cur: null, hist: [], np: 0, nm: 0 };
+
+    function prepared() { return vsph(sth.v * D2R, sph.v * D2R); }
+    function axis() { var k = ax.value; return k === 'x' ? [1, 0, 0] : k === 'y' ? [0, 1, 0] : k === 't' ? vsph(45 * D2R, 30 * D2R) : [0, 0, 1]; }
+    function axname() { return ax.value === 't' ? 'n' : ax.value; }
+    function reprep() { S.cur = null; S.hist = []; S.np = S.nm = 0; }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, r0 = prepared(), r = S.cur || r0, n = axis(), nr = vdot(n, r), p = (1 + nr) / 2;
+      sth.out.textContent = fmt(sth.v, 0) + '°'; sph.out.textContent = fmt(sph.v, 0) + '°';
+      ctx.clearRect(0, 0, w, h);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      if (phone) { put(ctx, tr('粗箭头：现在的态；虚线：测量方向 n', 'Thick arrow: the present state; dashed: the direction n'), 8, 16, w); put(ctx, tr('圆点：箭头在 n 上的投影', 'Dot: the foot of the arrow on n'), 8, 31, w); }
+      else put(ctx, tr('粗箭头：现在的态；虚线：测量方向 n；圆点：箭头在 n 上的投影', 'Thick arrow: the present state; dashed line: the direction n of measurement; dot: the foot of the arrow on n'), 8, 16, w);
+      // the sphere
+      var sw = phone ? w : w * 0.5, sh = phone ? 330 : h, R = Math.min(sw / 2 - 46, sh / 2 - 58), cx = sw / 2, cy = sh / 2 + 16;
+      bsphere(ctx, cx, cy, R, w);
+      var a = bproj(cx, cy, R, [1.2 * n[0], 1.2 * n[1], 1.2 * n[2]]), b = bproj(cx, cy, R, [-1.2 * n[0], -1.2 * n[1], -1.2 * n[2]]);
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.4; ctx.setLineDash([6, 4]); ctx.beginPath(); ctx.moveTo(b[0], b[1]); ctx.lineTo(a[0], a[1]); ctx.stroke(); ctx.setLineDash([]);
+      font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'left'; put(ctx, 'n', a[0] + (ax.value === 'z' ? -16 : 6), a[1] + (ax.value === 'z' ? 2 : -6), w, true);
+      if (S.cur) { var g0 = bproj(cx, cy, R, r0); ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1.2; ctx.setLineDash([2, 3]); ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(g0[0], g0[1]); ctx.stroke(); ctx.setLineDash([]); }
+      var tip = barrow(ctx, cx, cy, R, r, css('--qu'), 3), ft = bproj(cx, cy, R, [nr * n[0], nr * n[1], nr * n[2]]);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(tip[0], tip[1]); ctx.lineTo(ft[0], ft[1]); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(ft[0], ft[1], 3.5, 0, 7); ctx.fill();
+      // the two probabilities, and the share found among 1000 copies
+      var px0 = phone ? 0 : sw, pw = phone ? w : w - sw, top = (phone ? sh : 0) + 58, base = h - 44, HB = base - top, bw = Math.min(64, pw * 0.2), N = S.np + S.nm;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('下一次沿 n 测量的概率（框）', 'Probabilities of the next measurement along n (outline)'), px0 + 10, top - 26, w);
+      if (N) put(ctx, tr('1000 份里实际出现的比例（填色）', 'Share actually found among 1000 copies (filled)'), px0 + 10, top - 11, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(px0 + pw * 0.12, base); ctx.lineTo(px0 + pw * 0.88, base); ctx.stroke();
+      [[0.32, p, S.np, '+1'], [0.68, 1 - p, S.nm, '−1']].forEach(function (c) {
+        var x = px0 + pw * c[0];
+        if (N) { ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.5; ctx.fillRect(x - bw / 2, base - HB * c[2] / N, bw, HB * c[2] / N); ctx.globalAlpha = 1; }
+        ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.6; ctx.strokeRect(x - bw / 2, base - HB * c[1], bw, HB * c[1]);
+        font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'center';
+        put(ctx, c[3], x, base + 16, w); put(ctx, 'P = ' + fmt(c[1], 3), x, base + 32, w);
+        if (N) { ctx.fillStyle = css('--qu'); put(ctx, String(c[2]), x, Math.min(base - HB * c[2] / N, base - HB * c[1]) - 6, w, true); }
+      });
+      cv.cv.setAttribute('aria-label', tr('Bloch 球：θ = ', 'Bloch sphere: θ = ') + fmt(sth.v, 0) + '°, φ = ' + fmt(sph.v, 0) + tr('°，沿 ', '°, measured along ') + axname() + tr(' 测量', ''));
+      var th = sth.v * D2R, ph = sph.v * D2R, re = Math.sin(th / 2) * Math.cos(ph), im = Math.sin(th / 2) * Math.sin(ph);
+      var sd = N ? Math.sqrt(p * (1 - p) / N) : 0, G = Math.acos(Math.max(-1, Math.min(1, nr))) / D2R;
+      setRead(out, [
+        tr('制备的态：|ψ⟩ = ', 'Prepared: |ψ⟩ = ') + fmt(Math.cos(th / 2), 3) + '·|0⟩ + (' + num(re, 3) + (im < -0.0005 ? ' − ' : ' + ') + fmt(Math.abs(im), 3) + 'i)·|1⟩',
+        tr('现在的 Bloch 矢量 r = ', 'Bloch vector now r = ') + vtxt(r, 3) + (S.cur ? tr('（已被测量改变；细虚线是制备时的方向）', ' (changed by measurement; the thin dotted line is the prepared direction)') : ''),
+        'n = ' + vtxt(n, 3) + ' · n·r = ' + num(nr, 3) + ' · Γ = ' + fmt(G, 1) + '°',
+        'P(+1) = (1 + n·r)/2 = cos²(Γ/2) = ' + fmt(p, 4) + ' · P(−1) = ' + fmt(1 - p, 4),
+        N ? tr('1000 份：+1 出现 ', '1000 copies: +1 came up ') + S.np + tr(' 次，占 ', ' times, a share of ') + fmt(S.np / N, 3) + tr('（预期 ', ' (expected ') + fmt(p, 3) + ' ± ' + fmt(sd, 3) + tr('）', ')')
+          : S.hist.length ? tr('这一串测量的结果：', 'Results of this series: ') + S.hist.join(' → ')
+          : tr('点「对现在的态测 1 次」，或者一次测 1000 份', 'Press “Measure the present state once”, or measure 1000 copies at a go')
+      ]);
+    }
+    one.addEventListener('click', function () {
+      var r = S.cur || prepared(), n = axis(), res = Math.random() < (1 + vdot(n, r)) / 2 ? 1 : -1;
+      S.cur = [res * n[0], res * n[1], res * n[2]]; S.np = S.nm = 0;
+      S.hist.push(axname() + (res > 0 ? ' +1' : ' −1')); if (S.hist.length > 8) S.hist.shift();
+      draw();
+    });
+    many.addEventListener('click', function () {
+      reprep();
+      var p = (1 + vdot(axis(), prepared())) / 2;
+      for (var i = 0; i < 1000; i++) { if (Math.random() < p) S.np++; else S.nm++; }
+      draw();
+    });
+    function changed() { reprep(); draw(); }
+    prep.addEventListener('click', changed); sth.input.addEventListener('input', changed); sph.input.addEventListener('input', changed);
+    ax.addEventListener('change', function () { S.np = S.nm = 0; draw(); });
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 17. Precession: a two-state system between measurements.
+   *     With H = (ħω/2)·σ_n the state evolves by U(t) = exp(−iωt·σ_n/2), and the Bloch vector turns about the
+   *     unit vector n through the angle ωt (right-handed):
+   *       r(t) = r₀·cos ωt + (n × r₀)·sin ωt + n·(n·r₀)·(1 − cos ωt)
+   *     For a spin of magnetic moment μ in a field B, ħω = 2μB (Feynman Lectures III, Section 10-7); for an electron
+   *     the sim takes μ = μ_B = 9.2740100657e-24 J/T (CODATA 2022), so f = ω/2π = 2μ_B·B/h = 27.992 GHz at 1 T.
+   *     From |0⟩ with the field at angle χ to z:  P(z = +1) = 1 − sin²χ·sin²(ωt/2), with the minimum cos²χ.
+   * ------------------------------------------------------------------------------------- */
+  var MU_B = 9.2740100657e-24;                    // J/T, Bohr magneton (CODATA 2022)
+  function precess(box) {
+    var cv = makeCanvas(box, 0.46, 330, 600), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var ini = select(row, '初始的态', 'Initial state', [
+      { value: '0', zh: '|0⟩（北极）', en: '|0⟩ (north pole)' }, { value: '+', zh: '|+⟩（+x）', en: '|+⟩ (+x)' }, { value: 'i', zh: '|+i⟩（+y）', en: '|+i⟩ (+y)' }], '0');
+    var sch = slider(row, '磁场与 z 轴的夹角 χ（°，在 x–z 平面内）', 'Angle χ between the field and z (°, in the x–z plane)', 0, 180, 5, 90);
+    var sB = slider(row, '磁场 B（T，按电子计算）', 'Field B (T, taken for an electron)', 0.1, 3, 0.1, 1);
+    var sa = slider(row, '转过的角度 ωt（°）', 'Angle turned ωt (°)', 0, 720, 5, 0);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var play = button(row2, '▶ 播放 / 暂停', '▶ Play / pause');
+    var out = readout(box);
+    var S = { a: 0, playing: false };
+
+    function r0() { return ini.value === '+' ? [1, 0, 0] : ini.value === 'i' ? [0, 1, 0] : [0, 0, 1]; }
+    function nB() { return [Math.sin(sch.v * D2R), 0, Math.cos(sch.v * D2R)]; }
+    function rot(v, n, al) {
+      var c = Math.cos(al), s = Math.sin(al), x = vcross(n, v), d = vdot(n, v) * (1 - c);
+      return [v[0] * c + x[0] * s + n[0] * d, v[1] * c + x[1] * s + n[1] * d, v[2] * c + x[2] * s + n[2] * d];
+    }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, n = nB(), v0 = r0(), al = S.a * D2R, r = rot(v0, n, al), i;
+      sch.out.textContent = fmt(sch.v, 0) + '°'; sB.out.textContent = fmt(sB.v, 1) + ' T'; sa.out.textContent = fmt(S.a, 0) + '°';
+      ctx.clearRect(0, 0, w, h);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('箭头 r 绕磁场 B 匀速转动', 'The arrow r turns steadily about the field B') : tr('没有测量时：箭头 r 绕磁场 B 的方向匀速转动（细线是箭尖走过的圆）', 'Between measurements the arrow r turns steadily about the direction of the field B (the thin line is the circle its tip follows)'), 8, 16, w);
+      var sw = phone ? w : w * 0.5, sh = phone ? 330 : h, R = Math.min(sw / 2 - 46, sh / 2 - 58), cx = sw / 2, cy = sh / 2 + 16;
+      bsphere(ctx, cx, cy, R, w);
+      var orbit = []; for (i = 0; i <= 120; i++) orbit.push(rot(v0, n, i / 120 * 2 * Math.PI));
+      bcurve(ctx, cx, cy, R, orbit, css('--qu'), 1.4);
+      var qb = barrow(ctx, cx, cy, R, [1.18 * n[0], 1.18 * n[1], 1.18 * n[2]], css('--ink'), 1.6);
+      font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'left'; put(ctx, 'B', qb[0] + (sch.v < 20 ? 18 : 7), qb[1] + (sch.v < 20 ? 6 : -4), w, true);
+      barrow(ctx, cx, cy, R, r, css('--qu'), 3);
+      // the two probabilities against the angle turned
+      var gx0 = (phone ? 0 : sw) + 44, gx1 = w - 16, gy1 = (phone ? sh : 0) + 58, gy0 = h - 44;
+      var GX = function (d) { return gx0 + d / 720 * (gx1 - gx0); }, GY = function (pv) { return gy0 - pv * (gy0 - gy1); };
+      axes(ctx, gx0, gy0, gx1, gy1);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      [0, 180, 360, 540, 720].forEach(function (d) { ctx.fillText(d + '°', GX(d), gy0 + 14); });
+      put(ctx, tr('转过的角度 ωt', 'angle turned ωt'), (gx0 + gx1) / 2, gy0 + 30, w);
+      ctx.textAlign = 'right'; ctx.fillText('0', gx0 - 5, GY(0) + 4); ctx.fillText('1', gx0 - 5, GY(1) + 4);
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.4; ctx.setLineDash([5, 4]); ctx.beginPath();
+      for (i = 0; i <= 720; i += 4) { var rx = rot(v0, n, i * D2R); if (i) ctx.lineTo(GX(i), GY((1 + rx[0]) / 2)); else ctx.moveTo(GX(i), GY((1 + rx[0]) / 2)); }
+      ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath();
+      for (i = 0; i <= 720; i += 4) { var rz = rot(v0, n, i * D2R); if (i) ctx.lineTo(GX(i), GY((1 + rz[2]) / 2)); else ctx.moveTo(GX(i), GY((1 + rz[2]) / 2)); }
+      ctx.stroke();
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(GX(S.a), gy0); ctx.lineTo(GX(S.a), gy1); ctx.stroke();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(GX(S.a), GY((1 + r[2]) / 2), 5, 0, 7); ctx.fill();
+      ctx.fillStyle = css('--ink-2'); ctx.beginPath(); ctx.arc(GX(S.a), GY((1 + r[0]) / 2), 3.5, 0, 7); ctx.fill();
+      font(ctx, 11); ctx.textAlign = 'left';
+      ctx.fillStyle = css('--qu'); put(ctx, tr('实线：P(z = +1)', 'solid: P(z = +1)'), gx0 + 6, gy1 - 26, w);
+      ctx.fillStyle = css('--ink-2'); put(ctx, tr('虚线：P(x = +1)', 'dashed: P(x = +1)'), gx0 + 6, gy1 - 11, w);
+      cv.cv.setAttribute('aria-label', tr('进动：磁场与 z 轴夹角 ', 'Precession: field at ') + fmt(sch.v, 0) + tr('°，转过 ', '° from z, turned through ') + fmt(S.a, 0) + '°');
+      var m = vdot(n, v0), cz = v0[2] - m * n[2], xz = vcross(n, v0)[2], A = Math.sqrt(cz * cz + xz * xz), mid = (1 + m * n[2]) / 2;
+      var f = 2 * MU_B * sB.v / H, T = 1 / f;
+      setRead(out, [
+        tr('磁场方向 n = ', 'Direction of the field n = ') + vtxt(n, 3) + tr(' · 箭头与磁场的夹角保持 ', ' · the angle between the arrow and the field stays ') + fmt(Math.acos(Math.max(-1, Math.min(1, m))) / D2R, 1) + '°',
+        'r(t) = ' + vtxt(r, 4),
+        'P(z = +1) = (1 + r_z)/2 = ' + fmt((1 + r[2]) / 2, 4) + ' · P(x = +1) = (1 + r_x)/2 = ' + fmt((1 + r[0]) / 2, 4),
+        tr('转一整圈的过程中 P(z = +1) 在 ', 'Over a full turn P(z = +1) swings between ') + fmt(Math.max(0, mid - A / 2), 4) + tr(' 和 ', ' and ') + fmt(Math.min(1, mid + A / 2), 4) + tr(' 之间', ''),
+        tr('电子：f = 2μ_B·B/h = ', 'Electron: f = 2μ_B·B/h = ') + fmt(f / 1e9, 3) + tr(' GHz，转一圈 ', ' GHz, one turn takes ') + fmt(T * 1e12, 2) + tr(' ps；现在 t = ', ' ps; now t = ') + fmt(S.a / 360 * T * 1e12, 2) + ' ps'
+      ]);
+    }
+    function tick(dt) { if (S.playing) { S.a += dt * 90; if (S.a >= 720) S.a -= 720; sa.input.value = String(Math.round(S.a / 5) * 5); } }
+    function stop() { S.playing = false; draw(); }
+    sa.input.addEventListener('input', function () { S.playing = false; S.a = sa.v; draw(); });
+    sch.input.addEventListener('input', stop); sB.input.addEventListener('input', stop);
+    ini.addEventListener('change', function () { S.playing = false; S.a = 0; sa.input.value = '0'; draw(); });
+    play.addEventListener('click', function () {
+      if (reduceMotion) { S.a = (S.a + 15) % 720; sa.input.value = String(S.a); draw(); return; }
+      S.playing = !S.playing; life.kick();
+    });
+    var life = lifecycle(box, cv, draw, tick);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 18. Which-way information against fringes.
+   *     A particle takes path 1 or 2 with probabilities w₁ and w₂ = 1 − w₁; a marker qubit is left in |E₁⟩ or |E₂⟩,
+   *     two pure states an angle γ apart on its Bloch sphere, so that s = |⟨E₁|E₂⟩| = cos(γ/2). After a 50/50
+   *     recombiner, detector A fires with probability P_A(φ) = ½·[1 + 2√(w₁w₂)·s·cos φ]. Hence
+   *       V = 2√(w₁w₂)·s        D = ‖w₁ρ₁ − w₂ρ₂‖₁ = √(1 − 4w₁w₂s²)        D² + V² = 1
+   *     (D by the Holevo–Helstrom theorem; D² + V² ≤ 1 in general is Englert, Phys. Rev. Lett. 77, 2154 (1996)).
+   *     Reading the marker along a direction an angle ε away from the best one, and then guessing as well as that
+   *     reading allows, gives K = max(|w₁ − w₂|, D·cos ε) ≤ D. The counts are binomial draws with Math.random().
+   * ------------------------------------------------------------------------------------- */
+  function whichway(box) {
+    var cv = makeCanvas(box, 0.44, 320, 550), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sg = slider(row, '记号两个态的夹角 γ（°）', 'Angle γ between the two marker states (°)', 0, 180, 5, 0);
+    var sw1 = slider(row, '走路径 1 的概率 w₁', 'Probability w₁ of path 1', 0.5, 0.95, 0.05, 0.5);
+    var se = slider(row, '读记号的方向偏离最佳方向 ε（°）', 'Reading direction off the best one by ε (°)', 0, 90, 5, 0);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var send = button(row2, '每个相位送 200 个粒子', 'Send 200 particles at each phase');
+    var clr = button(row2, '清零', 'Reset the counts');
+    var out = readout(box);
+    var NB = 24, S = { n: 0, hits: [] };
+
+    function vals() {
+      var s = Math.cos(sg.v * D2R / 2), w1 = sw1.v, w2 = 1 - w1, V = 2 * Math.sqrt(w1 * w2) * s, D = Math.sqrt(Math.max(0, 1 - 4 * w1 * w2 * s * s));
+      return { s: s, w1: w1, w2: w2, V: V, D: D, K: Math.max(Math.abs(w1 - w2), D * Math.cos(se.v * D2R)), r12: Math.sqrt(w1 * w2) * s };
+    }
+    function reset() { S.n = 0; S.hits = []; for (var k = 0; k < NB; k++) S.hits.push(0); }
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, q = vals(), i, k;
+      sg.out.textContent = fmt(sg.v, 0) + '°'; sw1.out.textContent = fmt(sw1.v, 2); se.out.textContent = fmt(se.v, 0) + '°';
+      ctx.clearRect(0, 0, w, h);
+      // the fringes
+      var fw = phone ? w : w * 0.56, fh = phone ? 270 : h, gx0 = 40, gx1 = fw - 16, gy1 = 44, gy0 = fh - 44;
+      var GX = function (ph) { return gx0 + ph / (4 * Math.PI) * (gx1 - gx0); }, GY = function (pv) { return gy0 - pv * (gy0 - gy1); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('探测器 A 响的概率 P_A 随相位 φ 的变化', 'Probability P_A that detector A fires, against the phase φ'), 8, 16, w);
+      if (S.n) put(ctx, tr('圆点：每个相位 ', phone ? 'Dots: share of clicks among ' : 'Dots: share of clicks among the ') + S.n + tr(' 个粒子里 A 响的比例', phone ? ' particles per phase' : ' particles sent at each phase'), 8, 31, w);
+      axes(ctx, gx0, gy0, gx1, gy1);
+      ctx.textAlign = 'center';
+      [[0, '0'], [1, 'π'], [2, '2π'], [3, '3π'], [4, '4π']].forEach(function (t) { ctx.fillText(t[1], GX(t[0] * Math.PI), gy0 + 14); });
+      put(ctx, tr('相位 φ', 'phase φ'), (gx0 + gx1) / 2, gy0 + 30, w);
+      ctx.textAlign = 'right'; ctx.fillText('0', gx0 - 5, GY(0) + 4); ctx.fillText('½', gx0 - 5, GY(0.5) + 4); ctx.fillText('1', gx0 - 5, GY(1) + 4);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(gx0, GY(0.5)); ctx.lineTo(gx1, GY(0.5)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2; ctx.beginPath();
+      for (i = 0; i <= 240; i++) { var ph = i / 240 * 4 * Math.PI, y = GY(0.5 * (1 + q.V * Math.cos(ph))); if (i) ctx.lineTo(GX(ph), y); else ctx.moveTo(GX(ph), y); }
+      ctx.stroke();
+      if (S.n) { ctx.fillStyle = css('--ink'); for (k = 0; k < NB; k++) { ctx.beginPath(); ctx.arc(GX(k / NB * 4 * Math.PI), GY(S.hits[k] / S.n), 2.6, 0, 7); ctx.fill(); } }
+      // the quarter circle
+      var px0 = phone ? 0 : fw, pw = phone ? w * 0.58 : (w - fw) * 0.62, ptop = phone ? fh + 8 : 30, pbot = h - 30;
+      var RQ = Math.min(pw - 62, pbot - ptop - 44), ox = px0 + 34, oy = ptop + 26 + RQ + Math.max(0, pbot - ptop - 44 - RQ) / 2;
+      var QX = function (v) { return ox + RQ * v; }, QY = function (d) { return oy - RQ * d; };
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(ox, QY(1.08)); ctx.lineTo(ox, oy); ctx.lineTo(QX(1.08), oy); ctx.stroke();
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.4; ctx.beginPath(); ctx.arc(ox, oy, RQ, -Math.PI / 2, 0); ctx.stroke();
+      font(ctx, 11, true); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      ctx.fillText('V', QX(1.08) + 8, oy + 4); ctx.fillText('D', ox, QY(1.08) - 6); ctx.fillText('1', QX(1), oy + 14);
+      ctx.textAlign = 'right'; ctx.fillText('0', ox - 5, oy + 12); ctx.fillText('1', ox - 5, QY(1) + 4);
+      if (q.K < q.D - 1e-9) {
+        ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1; ctx.setLineDash([3, 3]); ctx.beginPath(); ctx.moveTo(QX(q.V), QY(q.D)); ctx.lineTo(QX(q.V), QY(q.K)); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = css('--surface'); ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(QX(q.V), QY(q.K), 4.5, 0, 7); ctx.fill(); ctx.stroke();
+      }
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(QX(q.V), QY(q.D), 5.5, 0, 7); ctx.fill();
+      // the density matrix of the path alone
+      var mx0 = px0 + pw + 4, mw = (phone ? w : w - fw) - pw - 12, cell = Math.max(34, Math.min(58, mw / 2 - 4)), mxc = mx0 + mw / 2, my0 = oy - RQ / 2 - cell;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center'; put(ctx, tr('路径的 ρ', 'ρ of the path'), mxc, my0 - 10, w);
+      [[0, 0, q.w1], [1, 0, q.r12], [0, 1, q.r12], [1, 1, q.w2]].forEach(function (c) {
+        var x = mxc - cell + c[0] * cell, y = my0 + c[1] * cell;
+        ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.85 * c[2]; ctx.fillRect(x + 1, y + 1, cell - 2, cell - 2); ctx.globalAlpha = 1;
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2);
+        font(ctx, 11, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'center'; ctx.fillText(fmt(c[2], 3), x + cell / 2, y + cell / 2 + 4);
+      });
+      cv.cv.setAttribute('aria-label', tr('路径信息与条纹：γ = ', 'Which-way information and fringes: γ = ') + fmt(sg.v, 0) + '°, w₁ = ' + fmt(sw1.v, 2) + ', V = ' + fmt(q.V, 3) + ', D = ' + fmt(q.D, 3));
+      var re = 0, im = 0, tot = 0;
+      for (k = 0; k < NB; k++) { re += S.hits[k] * Math.cos(k / NB * 4 * Math.PI); im += S.hits[k] * Math.sin(k / NB * 4 * Math.PI); tot += S.hits[k]; }
+      setRead(out, [
+        tr('记号的重叠 s = |⟨E₁|E₂⟩| = cos(γ/2) = ', 'Overlap of the marker s = |⟨E₁|E₂⟩| = cos(γ/2) = ') + fmt(q.s, 4),
+        tr('可见度 V = 2√(w₁w₂)·s = ', 'Visibility V = 2√(w₁w₂)·s = ') + fmt(q.V, 4) + tr(' · P_A 在 ', ' · P_A swings between ') + fmt((1 - q.V) / 2, 4) + tr(' 和 ', ' and ') + fmt((1 + q.V) / 2, 4) + tr(' 之间', ''),
+        tr('路径信息 D = √(1 − 4w₁w₂s²) = ', 'Path knowledge D = √(1 − 4w₁w₂s²) = ') + fmt(q.D, 4) + tr(' · 猜对路径的最大概率 (1 + D)/2 = ', ' · best chance of guessing the path (1 + D)/2 = ') + fmt((1 + q.D) / 2, 4),
+        'D² + V² = ' + fmt(q.D * q.D + q.V * q.V, 4) + tr(' · 读偏 ε 时 K = ', ' · with the reading off by ε, K = ') + fmt(q.K, 4) + ', K² + V² = ' + fmt(q.K * q.K + q.V * q.V, 4),
+        tr('非对角元 ρ₁₂ = √(w₁w₂)·s = ', 'Off-diagonal entry ρ₁₂ = √(w₁w₂)·s = ') + fmt(q.r12, 4),
+        S.n ? tr('由计数估计的 V = ', 'V estimated from the counts = ') + fmt(tot ? Math.min(1, 2 * Math.sqrt(re * re + im * im) / tot) : 0, 3) + tr('（共 ', ' (') + S.n * NB + tr(' 个粒子）', ' particles in all)')
+            : tr('点「每个相位送 200 个粒子」看计数', 'Press “Send 200 particles at each phase” to see counts')
+      ]);
+    }
+    function changed() { reset(); draw(); }
+    [sg.input, sw1.input].forEach(function (i) { i.addEventListener('input', changed); });
+    se.input.addEventListener('input', draw); clr.addEventListener('click', changed);
+    send.addEventListener('click', function () {
+      var q = vals();
+      for (var k = 0; k < NB; k++) { var p = 0.5 * (1 + q.V * Math.cos(k / NB * 4 * Math.PI)); for (var j = 0; j < 200; j++) if (Math.random() < p) S.hits[k]++; }
+      S.n += 200; draw();
+    });
+    reset();
+    lifecycle(box, cv, draw);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
