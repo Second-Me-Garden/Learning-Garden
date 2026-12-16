@@ -4041,7 +4041,335 @@
     lifecycle(box, cv, draw);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr, gates: gates, grover: grover, period: period, transmon: transmon, repcode: repcode, surface: surface, bb84: bb84, teleport: teleport, link: link, ramsey: ramsey, qnoise: qnoise, squid: squid };
+  /* ---------------------------------------------------------------------------------------
+   * 37. Random circuit sampling and the linear cross-entropy benchmark (Phase 12).
+   *     A chain of 10 qubits. Each cycle: one of √X, √Y, √W on every qubit (never the same gate twice
+   *     in a row on one qubit), then CZ on neighbouring pairs, the pairs alternating from cycle to cycle.
+   *     p(x) = |⟨x|ψ⟩|². Porter–Thomas: the share of bit strings with D·p > x is e^(−x), D = 2^n.
+   *     Linear XEB: F = D·⟨p(x_i)⟩ − 1 over the sampled strings (Arute et al., Nature 574, 505 (2019), Eq. 1).
+   *     A device of fidelity F is modelled as: with probability F a draw from p, otherwise a uniform draw,
+   *     so a bin of D·p holding the share a of all strings and the total probability b is drawn with chance (1 − F)·a + F·b.
+   * ------------------------------------------------------------------------------------- */
+  var XB = { N: 10, MAX: 24, BIN: 0.5, XMAX: 6 };
+  function xbRand(seed) {                          // mulberry32: a small seeded generator, so a circuit can be drawn again
+    return function () { seed = (seed + 0x6D2B79F5) | 0; var t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  }
+  function xbCircuit(seed) {                       // [cycle][qubit] → 0, 1 or 2 (√X, √Y, √W)
+    var r = xbRand(seed), g = [], last = [], c, q, k, row;
+    for (q = 0; q < XB.N; q++) last.push(-1);
+    for (c = 0; c < XB.MAX; c++) { row = []; for (q = 0; q < XB.N; q++) { do { k = Math.floor(r() * 3); } while (k === last[q]); last[q] = k; row.push(k); } g.push(row); }
+    return g;
+  }
+  function xbRun(g, m) {                           // the probabilities of all 2^n bit strings after m cycles
+    var D = 1 << XB.N, re = new Float64Array(D), im = new Float64Array(D), s = Math.SQRT1_2, c, q, i;
+    var G = [[[s, 0], [0, -s], [0, -s], [s, 0]], [[s, 0], [-s, 0], [s, 0], [s, 0]], [[s, 0], [-0.5, -0.5], [0.5, -0.5], [s, 0]]];   // rows of [[a, b], [c, d]], each entry [re, im]
+    re[0] = 1;
+    for (c = 0; c < m; c++) {
+      for (q = 0; q < XB.N; q++) {
+        var u = G[g[c][q]], bit = 1 << q;
+        for (i = 0; i < D; i++) if (!(i & bit)) {
+          var j = i | bit, ar = re[i], ai = im[i], br = re[j], bi = im[j];
+          re[i] = u[0][0] * ar - u[0][1] * ai + u[1][0] * br - u[1][1] * bi; im[i] = u[0][0] * ai + u[0][1] * ar + u[1][0] * bi + u[1][1] * br;
+          re[j] = u[2][0] * ar - u[2][1] * ai + u[3][0] * br - u[3][1] * bi; im[j] = u[2][0] * ai + u[2][1] * ar + u[3][0] * bi + u[3][1] * br;
+        }
+      }
+      for (q = c % 2; q < XB.N - 1; q += 2) { var both = (1 << q) | (1 << (q + 1)); for (i = 0; i < D; i++) if ((i & both) === both) { re[i] = -re[i]; im[i] = -im[i]; } }
+    }
+    var p = new Float64Array(D); for (i = 0; i < D; i++) p[i] = re[i] * re[i] + im[i] * im[i];
+    return p;
+  }
+  function xeb(box) {
+    var cv = makeCanvas(box, 0.46, 330, 610), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sm = slider(row, '线路的轮数 m', 'Cycles m of the circuit', 1, XB.MAX, 1, 16);
+    var sf = slider(row, '设备的保真度 F', 'Fidelity F of the device', 0, 1, 0.01, 0.2);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var b1 = button(row2, '抽 100 个比特串', 'Draw 100 bit strings'), b2 = button(row2, '抽 10,000 个', 'Draw 10,000'), clr = button(row2, '清零', 'Reset'), nw = button(row2, '换一条线路', 'New circuit');
+    var out = readout(box);
+    var D = 1 << XB.N, NB = Math.round(XB.XMAX / XB.BIN);
+    var S = { seed: 2019, g: null, p: null, cum: null, all: null, wt: null, m2: 0, k: 0, sum: 0, sq: 0, hist: null, lastIdx: [] };
+
+    function clear() { S.k = 0; S.sum = 0; S.sq = 0; S.hist = new Float64Array(NB + 1); S.lastIdx = []; }
+    function build() {
+      var i, acc = 0;
+      if (!S.g) S.g = xbCircuit(S.seed);
+      S.p = xbRun(S.g, sm.v); S.cum = new Float64Array(D); S.all = new Float64Array(NB + 1); S.wt = new Float64Array(NB + 1); S.m2 = 0;   // all: how many strings fall in a bin; wt: their total probability
+      for (i = 0; i < D; i++) { acc += S.p[i]; S.cum[i] = acc; var x = D * S.p[i]; S.m2 += x * x / D; var bn = Math.min(NB, Math.floor(x / XB.BIN)); S.all[bn] += 1; S.wt[bn] += S.p[i]; }
+      clear();
+    }
+    function sample(n) {
+      var F = sf.v, i, idx, lo, hi, mid, r, x;
+      for (i = 0; i < n; i++) {
+        if (Math.random() < F) { r = Math.random() * S.cum[D - 1]; lo = 0; hi = D - 1; while (lo < hi) { mid = (lo + hi) >> 1; if (S.cum[mid] < r) lo = mid + 1; else hi = mid; } idx = lo; }
+        else idx = Math.floor(Math.random() * D);
+        x = D * S.p[idx]; S.k += 1; S.sum += x - 1; S.sq += (x - 1) * (x - 1); S.hist[Math.min(NB, Math.floor(x / XB.BIN))] += 1;
+        S.lastIdx.push(idx);
+      }
+      if (S.lastIdx.length > 60) S.lastIdx = S.lastIdx.slice(S.lastIdx.length - 60);
+    }
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, m = sm.v, F = sf.v, i;
+      sm.out.textContent = String(m); sf.out.textContent = fmt(F, 2);
+      ctx.clearRect(0, 0, w, h);
+      // left: the speckle. One cell per bit string, 32 × 32; the darker the cell, the larger D·p
+      var side = phone ? Math.min(w - 20, 288) : Math.min(w * 0.4 - 24, h - 62), cell = Math.max(4, Math.floor(side / 32)), gx = phone ? Math.round((w - cell * 32) / 2) : 12, gy = 40;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('1,024 个比特串各一格；越深，D·p 越大', 'One cell per bit string; darker: larger D·p') : tr('1,024 个比特串各占一格；颜色越深，D·p 越大（散斑）', '1,024 bit strings, one cell each; the darker, the larger D·p (the speckle)'), 8, 16, w);
+      ctx.fillStyle = css('--qu');
+      for (i = 0; i < D; i++) { ctx.globalAlpha = Math.min(1, D * S.p[i] / 4); ctx.fillRect(gx + (i % 32) * cell, gy + Math.floor(i / 32) * cell, cell - 0.5, cell - 0.5); }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(gx - 1.5, gy - 1.5, cell * 32 + 2.5, cell * 32 + 2.5);
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.4;
+      S.lastIdx.forEach(function (idx) { ctx.beginPath(); ctx.arc(gx + (idx % 32 + 0.5) * cell, gy + (Math.floor(idx / 32) + 0.5) * cell, Math.max(2.5, cell * 0.55), 0, 7); ctx.stroke(); });
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, S.k ? tr('圆圈：最近抽到的 ', 'Circles: the last ') + S.lastIdx.length + tr(' 个比特串', ' strings drawn') : tr('还没有采样', 'No samples yet'), gx, gy + cell * 32 + 16, w);
+      // right: how D·p is distributed
+      var top = phone ? gy + cell * 32 + 34 : 0, px0 = (phone ? 0 : gx + cell * 32 + 26) + 34, px1 = w - 12, py1 = top + 46, py0 = h - 40;
+      var dmax = 0; for (i = 0; i < NB; i++) dmax = Math.max(dmax, S.all[i] / D / XB.BIN, ((1 - F) * S.all[i] / D + F * S.wt[i]) / XB.BIN);
+      var YM = dmax > 1.05 ? 2.1 : 1.05;                                      // a shallow circuit piles its strings into few bins
+      var PX = function (x) { return px0 + x / XB.XMAX * (px1 - px0); }, PY = function (d) { return py0 - Math.min(YM, d) / YM * (py0 - py1); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('D·p 的分布', 'How D·p is distributed') : tr('D·p 的分布：有多少比特串的 D·p 落在每一段', 'How D·p is distributed: the share of bit strings in each interval'), px0 - 30, top + 16, w);
+      axes(ctx, px0, py0, px1, py1);
+      ctx.textAlign = 'center'; [0, 1, 2, 3, 4, 5, 6].forEach(function (x) { ctx.fillText(String(x), PX(x), py0 + 14); ctx.fillRect(PX(x) - 0.5, py0, 1, 4); });
+      put(ctx, 'D·p', (px0 + px1) / 2, py0 + 30, w);
+      ctx.textAlign = 'right'; (YM > 1.5 ? [0, 0.5, 1, 1.5, 2] : [0, 0.5, 1]).forEach(function (d) { ctx.fillText(fmt(d, 1), px0 - 5, PY(d) + 4); ctx.fillRect(px0 - 3, PY(d) - 0.5, 3, 1); });
+      ctx.fillStyle = css('--ink-3'); ctx.globalAlpha = 0.45;
+      for (i = 0; i < NB; i++) { var d = S.all[i] / D / XB.BIN; ctx.fillRect(PX(i * XB.BIN) + 1, PY(d), PX(XB.BIN) - PX(0) - 2, py0 - PY(d)); }
+      ctx.globalAlpha = 1;
+      function curve(f, col, lw, dash) {
+        ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.setLineDash(dash); ctx.beginPath();
+        for (i = 0; i <= 120; i++) { var x = XB.XMAX * i / 120; if (i) ctx.lineTo(PX(x), PY(f(x))); else ctx.moveTo(PX(x), PY(f(x))); }
+        ctx.stroke(); ctx.setLineDash([]);
+      }
+      curve(function (x) { return Math.exp(-x); }, css('--ink-2'), 1.4, [5, 4]);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2.4; ctx.beginPath();        // what a device of fidelity F is expected to draw, bin by bin (exact for this circuit)
+      for (i = 0; i < NB; i++) { var ye = PY(((1 - F) * S.all[i] / D + F * S.wt[i]) / XB.BIN); ctx.moveTo(PX(i * XB.BIN) + 3, ye); ctx.lineTo(PX((i + 1) * XB.BIN) - 3, ye); }
+      ctx.stroke();
+      if (S.k) { ctx.fillStyle = css('--qu'); for (i = 0; i < NB; i++) { ctx.beginPath(); ctx.arc(PX((i + 0.5) * XB.BIN), PY(S.hist[i] / S.k / XB.BIN), 3.5, 0, 7); ctx.fill(); } }
+      var key = [[css('--ink-3'), null, tr('全部比特串', 'all bit strings')], [css('--ink-2'), [5, 4], 'e^(−x)' + (phone ? '' : tr('（Porter–Thomas）', ' (Porter–Thomas)'))], [css('--qu'), [], tr('抽到的，预期', 'drawn, expected')], [css('--qu'), 'dot', tr('抽到的，实际', 'drawn, counted')]];
+      var kx = px1 - (phone ? 138 : 150), ky = py1 + 8;                     // the key, in the empty corner at the top right
+      key.forEach(function (it, ii) {
+        var yy = ky + ii * 15;
+        if (it[1] === null) { ctx.fillStyle = it[0]; ctx.globalAlpha = 0.45; ctx.fillRect(kx + 4, yy - 9, 14, 9); ctx.globalAlpha = 1; }
+        else if (it[1] === 'dot') { ctx.fillStyle = it[0]; ctx.beginPath(); ctx.arc(kx + 11, yy - 4, 3.5, 0, 7); ctx.fill(); }
+        else { ctx.strokeStyle = it[0]; ctx.lineWidth = 2; ctx.setLineDash(it[1]); ctx.beginPath(); ctx.moveTo(kx, yy - 4); ctx.lineTo(kx + 22, yy - 4); ctx.stroke(); ctx.setLineDash([]); }
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, it[2], kx + 28, yy, w);
+      });
+      var est = S.k ? S.sum / S.k : 0, err = S.k > 1 ? Math.sqrt(Math.max(0, S.sq / S.k - est * est) / S.k) : 0, ratio = err > 0 ? est / err : 0;
+      cv.cv.setAttribute('aria-label', 'XEB: m = ' + m + ', F = ' + fmt(F, 2) + ', k = ' + S.k + (S.k ? ', XEB = ' + num(est, 3) : ''));
+      var shallow = Math.abs(S.m2 - 2) > 0.5;
+      var rows = [
+        'n = ' + XB.N + tr(' 个 qubit · m = ', ' qubits · m = ') + m + tr(' 轮 · D = 2^n = 1,024 · (D·p)² 的平均值 = ', (m === 1 ? ' cycle' : ' cycles') + ' · D = 2^n = 1,024 · mean of (D·p)² = ') + fmt(S.m2, 2) + tr('（Porter–Thomas 给 2）', ' (Porter–Thomas gives 2)') + (shallow ? tr('：线路太浅，还没有搅匀', ': too shallow, not scrambled yet') : ''),
+        tr('理想设备在这条线路上的 XEB = D·Σp² − 1 = ', 'XEB of an ideal device on this circuit = D·Σp² − 1 = ') + fmt(S.m2 - 1, 2) + (shallow ? tr('，不是 1：XEB 这时不等于保真度', ', not 1: here the XEB is not the fidelity') : '')
+      ];
+      if (!S.k) rows.push(tr('按「抽 100 个比特串」开始采样（设定的 F = ', 'Press “Draw 100 bit strings” to start sampling (F is set to ') + fmt(F, 2) + tr('）', ')'));
+      else {
+        rows.push(tr('抽了 ', 'Drawn: ') + lkInt(S.k) + tr(' 个（设定的 F = ', ' strings (F set to ') + fmt(F, 2) + tr('）：XEB = D·⟨p⟩ − 1 = ', '): XEB = D·⟨p⟩ − 1 = ') + num(est, 3) + (err > 0 ? ' ± ' + fmt(err, 3) : ''));
+        rows.push(err <= 0 ? tr('样本太少，还估不出误差', 'Too few samples to estimate the error') : ratio < 2 ? tr('与 0（均匀乱猜）还分不开：离 0 只有误差的 ', 'Not yet told apart from 0 (uniform guessing): only ') + fmt(Math.abs(ratio), 1) + tr(' 倍', ' standard errors away from it')
+          : ratio < 5 ? tr('比 0 高出误差的 ', 'Above 0 by ') + fmt(ratio, 1) + tr(' 倍：可能只是涨落，再多抽一些', ' standard errors: may be a fluctuation, draw more')
+          : tr('比 0 高出误差的 ', 'Above 0 by ') + fmt(ratio, 1) + tr(' 倍：与乱猜分开了', ' standard errors: clearly not uniform guessing'));
+      }
+      rows.push(F > 0 ? tr('要让 F = ', 'For F = ') + fmt(F, 2) + tr(' 高出误差 5 倍，约需 (5/F)² = ', ' to stand 5 standard errors above 0 takes about (5/F)² = ') + lkInt(25 / (F * F)) + tr(' 个样本', ' samples')
+        : tr('F = 0：每个比特串都是乱猜的，样本再多 XEB 也在 0 附近', 'F = 0: every string is a uniform guess, and the XEB stays near 0 however many are drawn'));
+      setRead(out, rows);
+    }
+    sm.input.addEventListener('input', function () { build(); draw(); });
+    sf.input.addEventListener('input', function () { clear(); draw(); });
+    b1.addEventListener('click', function () { sample(100); draw(); });
+    b2.addEventListener('click', function () { sample(10000); draw(); });
+    clr.addEventListener('click', function () { clear(); draw(); });
+    nw.addEventListener('click', function () { S.seed += 1; S.g = null; build(); draw(); });
+    build();
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 38. Two photons on a beam splitter: the Hong–Ou–Mandel dip (Phase 12).
+   *     Reflectivity R, transmissivity T = 1 − R; a† → √T·a† + √R·b†, b† → √R·a† − √T·b†
+   *     (the convention of Brańczyk, arXiv:1711.00080). One photon enters at each input.
+   *     Identical photons: the amplitude of “one photon at each output” is R − T, the permanent of the 2×2 matrix.
+   *     With an overlap V of the two wave packets: P(1,1) = T² + R² − 2·T·R·V and P(2,0) = P(0,2) = T·R·(1 + V).
+   *     The overlap is modelled as V = exp(−τ²): the delay τ is counted in units of the length of the wave packet.
+   * ------------------------------------------------------------------------------------- */
+  function hom(box) {
+    var cv = makeCanvas(box, 0.46, 330, 680), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sr = slider(row, '分束镜的反射率 R', 'Reflectivity R of the beam splitter', 0, 1, 0.01, 0.5);
+    var sd = slider(row, '两个光子到达的时间差 τ', 'Delay τ between the two photons', -3, 3, 0.05, 0);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var go = button(row2, '发 200 对光子', 'Send 200 pairs'), clr = button(row2, '清零', 'Reset');
+    var out = readout(box);
+    var S = { n: [0, 0, 0] };                        // counts of (2,0), (1,1), (0,2)
+    function probs() { var R = sr.v, T = 1 - R, V = Math.exp(-sd.v * sd.v); return { R: R, T: T, V: V, p11: T * T + R * R - 2 * T * R * V, p20: T * R * (1 + V), cl: T * T + R * R }; }
+    function clear() { S.n = [0, 0, 0]; }
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, q = probs(), tau = sd.v, i;
+      sr.out.textContent = fmt(q.R, 2); sd.out.textContent = num(tau, 2);
+      ctx.clearRect(0, 0, w, h);
+      // 1. the beam splitter with its two inputs and two outputs
+      var aw = phone ? w : w * 0.34, ah = phone ? 250 : h, cx = aw / 2, cy = phone ? 104 : 6 + ah * 0.36, L = Math.min(aw * 0.36, phone ? 92 : 86), dy = L * 0.62;
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('两个光子各走一个入口', 'One photon at each input') : tr('两个光子各从一个入口到分束镜', 'One photon at each input of the beam splitter'), 8, 16, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.moveTo(cx - L, cy - dy); ctx.lineTo(cx + L, cy + dy); ctx.moveTo(cx - L, cy + dy); ctx.lineTo(cx + L, cy - dy); ctx.stroke();
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(cx, cy - dy * 0.62); ctx.lineTo(cx, cy + dy * 0.62); ctx.stroke();
+      // the two wave packets on the input arms; the lower one is shifted by the delay
+      function packet(t, up, col) {                  // t: position along the arm, 0 at the far end, 1 at the beam splitter
+        var x = cx - L + t * L, y = cy + (up ? -1 : 1) * dy * (1 - t);
+        ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x, y, 6, 0, 7); ctx.fill();
+      }
+      packet(0.45, true, css('--qu')); packet(Math.max(0.05, Math.min(0.85, 0.45 - tau * 0.13)), false, css('--qu'));
+      [[-1, 'D₁'], [1, 'D₂']].forEach(function (dd) {
+        var x = cx + L, y = cy + dd[0] * dy;
+        ctx.fillStyle = css('--surface-2'); ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(x, y, 9, -Math.PI / 2, Math.PI / 2); ctx.closePath(); ctx.fill(); ctx.stroke();
+        font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'left'; put(ctx, dd[1], x + 13, y + 4, w);
+      });
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, 'a', cx - L - 2, cy - dy - 6, w); put(ctx, 'b', cx - L - 2, cy + dy + 14, w);
+      put(ctx, tr('分束镜', 'beam splitter'), cx, cy + dy * 0.62 + 16, w);
+      // the two ways of getting one photon at each detector, as arrows on a line: +R (both reflected) and −T (both transmitted)
+      var ay = phone ? ah - 24 : cy + dy + 78, ax = cx, sc = Math.min(aw * 0.36, 96);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, tr('「各出一个」的两条路', 'Two ways to “one at each”'), ax, ay - 30, w);
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(ax - sc - 6, ay); ctx.lineTo(ax + sc + 6, ay); ctx.moveTo(ax, ay - 14); ctx.lineTo(ax, ay + 14); ctx.stroke();
+      ctx.strokeStyle = css('--ink-2'); ctx.fillStyle = css('--ink-2'); ctx.lineWidth = 2;
+      if (q.R > 0.02) arrowTo(ctx, ax, ay - 7, ax + q.R * sc, ay - 7, 6);
+      if (q.T > 0.02) arrowTo(ctx, ax, ay + 7, ax - q.T * sc, ay + 7, 6);
+      font(ctx, 11, true); ctx.textAlign = 'left'; put(ctx, '+R', ax + q.R * sc + 6, ay - 4, w);
+      ctx.textAlign = 'right'; put(ctx, '−T', ax - q.T * sc - 6, ay + 11, w);
+      if (!phone) {
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+        put(ctx, tr('相同的光子：两条路相加，R − T = ', 'Identical photons: the two add, R − T = ') + num(q.R - q.T, 2), ax, ay + 36, w);
+      }
+      // 2. the dip: P(1,1) against the delay
+      var top = phone ? ah : 0, px0 = (phone ? 0 : aw) + 44, px1 = phone ? w - 14 : w * 0.72 - 8, py1 = top + 46, py0 = (phone ? top + 220 : h) - 40;
+      var PX = function (t) { return px0 + (t + 3) / 6 * (px1 - px0); }, PY = function (p) { return py0 - p * (py0 - py1); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('两个探测器同时响的概率 P(1,1)', 'Chance P(1,1) that both detectors click') : tr('两个探测器同时响的概率 P(1,1)', 'Chance P(1,1) that both detectors click'), px0 - 36, top + 16, w);
+      axes(ctx, px0, py0, px1, py1);
+      ctx.textAlign = 'center'; [-3, -2, -1, 0, 1, 2, 3].forEach(function (t) { ctx.fillText(num(t, 0), PX(t), py0 + 14); ctx.fillRect(PX(t) - 0.5, py0, 1, 4); });
+      put(ctx, tr('时间差 τ', 'delay τ'), (px0 + px1) / 2, py0 + 30, w);
+      ctx.textAlign = 'right'; [0, 0.5, 1].forEach(function (p) { ctx.fillText(fmt(p, 1), px0 - 5, PY(p) + 4); ctx.fillRect(px0 - 3, PY(p) - 0.5, 3, 1); });
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]); ctx.beginPath(); ctx.moveTo(px0, PY(q.cl)); ctx.lineTo(px1, PY(q.cl)); ctx.stroke(); ctx.setLineDash([]);
+      ctx.strokeStyle = css('--qu'); ctx.lineWidth = 2.4; ctx.beginPath();
+      for (i = 0; i <= 120; i++) { var t = -3 + i / 20, p = q.T * q.T + q.R * q.R - 2 * q.T * q.R * Math.exp(-t * t); if (i) ctx.lineTo(PX(t), PY(p)); else ctx.moveTo(PX(t), PY(p)); }
+      ctx.stroke();
+      ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(PX(tau), PY(q.p11), 5, 0, 7); ctx.fill();
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right';
+      put(ctx, tr('虚线：可以区分的光子，T² + R²', 'dashed: distinguishable, T² + R²'), px1, PY(Math.max(q.cl, 0.14)) - 6, w, true);
+      // 3. the counts of the three outcomes
+      var bx0 = phone ? 30 : w * 0.72 + 30, bx1 = w - 10, by1 = (phone ? top + 220 : 0) + 46, by0 = h - 40, total = S.n[0] + S.n[1] + S.n[2];
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, total ? tr('数到的结果（共 ', 'Counted (') + lkInt(total) + tr(' 对）', total === 1 ? ' pair)' : ' pairs)') : tr('数到的结果', 'Counted outcomes'), bx0 - 22, by1 - 30, w);
+      axes(ctx, bx0, by0, bx1, by1);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right'; [0, 0.5, 1].forEach(function (p) { ctx.fillText(fmt(p, 1), bx0 - 5, by0 - p * (by0 - by1) + 4); ctx.fillRect(bx0 - 3, by0 - p * (by0 - by1) - 0.5, 3, 1); });
+      var bw = (bx1 - bx0) / 3, pe = [q.p20, q.p11, q.p20], names = ['(2,0)', '(1,1)', '(0,2)'];
+      for (i = 0; i < 3; i++) {
+        var bxc = bx0 + bw * (i + 0.5), yE = by0 - pe[i] * (by0 - by1);
+        if (total) { var fr = S.n[i] / total; ctx.fillStyle = i === 1 ? css('--qu') : css('--ink-3'); ctx.globalAlpha = i === 1 ? 0.85 : 0.5; ctx.fillRect(bxc - bw * 0.3, by0 - fr * (by0 - by1), bw * 0.6, fr * (by0 - by1)); ctx.globalAlpha = 1; }
+        ctx.strokeStyle = css('--ink'); ctx.lineWidth = 1.6; ctx.beginPath(); ctx.moveTo(bxc - bw * 0.4, yE); ctx.lineTo(bxc + bw * 0.4, yE); ctx.stroke();
+        font(ctx, 11, true); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center'; put(ctx, names[i], bxc, by0 + 14, w);
+        if (total) put(ctx, lkInt(S.n[i]), bxc, by0 + 28, w);
+      }
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('横线：预期的概率', 'bars across: expected'), bx0 - 22, by1 - 14, w);
+      cv.cv.setAttribute('aria-label', 'Hong–Ou–Mandel: R = ' + fmt(q.R, 2) + ', τ = ' + num(tau, 2) + ', P(1,1) = ' + fmt(q.p11, 4));
+      var rows = [
+        'R = ' + fmt(q.R, 2) + ' · T = 1 − R = ' + fmt(q.T, 2) + tr(' · 时间差 τ = ', ' · delay τ = ') + num(tau, 2) + tr(' · 重叠 V = e^(−τ²) = ', ' · overlap V = e^(−τ²) = ') + fmt(q.V, 3),
+        tr('完全相同的光子：振幅 R − T = ', 'Identical photons: amplitude R − T = ') + num(q.R - q.T, 2) + tr('，概率 (R − T)² = ', ', probability (R − T)² = ') + fmt((q.R - q.T) * (q.R - q.T), 4) + tr(' · 可以区分的光子：T² + R² = ', ' · distinguishable photons: T² + R² = ') + fmt(q.cl, 4),
+        tr('现在：P(1,1) = T² + R² − 2·T·R·V = ', 'Now: P(1,1) = T² + R² − 2·T·R·V = ') + fmt(q.p11, 4) + ' · P(2,0) = P(0,2) = T·R·(1 + V) = ' + fmt(q.p20, 4)
+      ];
+      if (total) rows.push(tr('发了 ', 'Sent ') + lkInt(total) + tr(' 对：(2,0) ', (total === 1 ? ' pair' : ' pairs') + ': (2,0) ') + lkInt(S.n[0]) + ' · (1,1) ' + lkInt(S.n[1]) + ' · (0,2) ' + lkInt(S.n[2]) + tr(' · (1,1) 预期 ', ' · (1,1) expected ') + fmt(total * q.p11, 1));
+      else rows.push(tr('按「发 200 对光子」数一数三种结果', 'Press “Send 200 pairs” to count the three outcomes'));
+      setRead(out, rows);
+    }
+    function send() { var q = probs(), i, r; for (i = 0; i < 200; i++) { r = Math.random(); S.n[r < q.p20 ? 0 : r < q.p20 + q.p11 ? 1 : 2] += 1; } }
+    [sr, sd].forEach(function (s) { s.input.addEventListener('input', function () { clear(); draw(); }); });
+    go.addEventListener('click', function () { send(); draw(); });
+    clr.addEventListener('click', function () { clear(); draw(); });
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 39. When does a polynomial quantum speedup pay? (Phase 12)
+   *     A problem of size M: the quantum computer takes M steps of t_Q each; the classical one takes M^d steps
+   *     of t_C each, shared among S cores. The two times are equal at M* = (t_Q·S/t_C)^(1/(d−1)), after the
+   *     running time T* = t_Q·M* (Babbush et al., arXiv:2011.04149; t_Q = 17 ms and t_C = 33 ns are their example).
+   * ------------------------------------------------------------------------------------- */
+  var XO = { TC: 33e-9, M0: 0, M1: 14, T0: -6, T1: 12 };
+  function xoSpan(s) {
+    if (s < 1e-3) return fmt(s * 1e6, 0) + ' μs';
+    if (s < 1) return lkLen(Math.round(s * 1e4) / 10) + ' ms';
+    if (s < 120) return fmt(s, s < 10 ? 2 : 1) + tr(' 秒', ' s');
+    if (s < 7200) return fmt(s / 60, 1) + tr(' 分钟', ' min');
+    if (s < 172800) return fmt(s / 3600, 1) + tr(' 小时', ' h');
+    if (s < 2 * 31557600) return fmt(s / 86400, s < 20 * 86400 ? 1 : 0) + tr(' 天', ' days');
+    var y = s / 31557600; return (y < 1e6 ? lkInt(y) : sci10(y, 1)) + tr(' 年', ' years');
+  }
+  function crossover(box) {
+    var cv = makeCanvas(box, 0.5, 340, 380), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sdg = select(row, '加速的次数 d', 'Degree d of the speedup', [{ value: '2', zh: '2（平方加速）', en: '2 (quadratic)' }, { value: '3', zh: '3（三次）', en: '3 (cubic)' }, { value: '4', zh: '4（四次）', en: '4 (quartic)' }], '2');
+    var stq = select(row, '量子一步的时间 t_Q', 'Time t_Q of one quantum step', [{ value: '1e-5', label: '10 μs' }, { value: '1e-4', label: '100 μs' }, { value: '1e-3', label: '1 ms' }, { value: '0.017', label: '17 ms' }, { value: '0.1', label: '100 ms' }], '0.017');
+    var sc = slider(row, '经典一方的核数 S', 'Classical cores S', 0, 9, 1, 0);
+    var out = readout(box);
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, d = Number(sdg.value), tq = Number(stq.value), S = Math.pow(10, sc.v), i;
+      sc.out.textContent = sc.v < 4 ? lkInt(S) : pow10(sc.v);
+      var gap = tq * S / XO.TC, ms = Math.pow(gap, 1 / (d - 1)), ts = tq * ms;
+      ctx.clearRect(0, 0, w, h);
+      var px0 = 52, px1 = w - (phone ? 16 : 120), py1 = 46, py0 = h - 42;
+      var PX = function (lm) { return px0 + (lm - XO.M0) / (XO.M1 - XO.M0) * (px1 - px0); }, PY = function (lt) { return py0 - (lt - XO.T0) / (XO.T1 - XO.T0) * (py0 - py1); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, phone ? tr('算完要的时间（两轴都是对数）', 'Time to finish (log axes)') : tr('算完一道规模为 M 的题要多久（两轴都是对数）', 'Time to finish a problem of size M (both axes logarithmic)'), 8, 16, w);
+      axes(ctx, px0, py0, px1, py1);
+      ctx.textAlign = 'center'; [0, 3, 6, 9, 12].forEach(function (e) { ctx.fillText(e ? pow10(e) : '1', PX(e), py0 + 14); ctx.fillRect(PX(e) - 0.5, py0, 1, 4); });
+      put(ctx, tr('规模 M（量子要做的步数）', 'size M (the number of quantum steps)'), (px0 + px1) / 2, py0 + 30, w);
+      ctx.textAlign = 'right'; [-6, -3, 0, 3, 6, 9, 12].forEach(function (e) { ctx.fillText(e ? pow10(e) + ' s' : '1 s', px0 - 5, PY(e) + 4); ctx.fillRect(px0 - 3, PY(e) - 0.5, 3, 1); });
+      // guide lines: an hour, a day, a year
+      var marks = [];
+      [[3600, tr('1 小时', '1 hour')], [86400, tr('1 天', '1 day')], [31557600, tr('1 年', '1 year')]].forEach(function (g) {
+        var y = PY(Math.log10(g[0]));
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([2, 4]); ctx.beginPath(); ctx.moveTo(px0, y); ctx.lineTo(px1, y); ctx.stroke(); ctx.setLineDash([]);
+        if (phone) marks.push([g[1], y]);                                   // on a phone the labels go at the left, drawn last (see below)
+        else { font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, g[1], px1 + 6, y + 4, w); }
+      });
+      ctx.save(); ctx.beginPath(); ctx.rect(px0, py1, px1 - px0, py0 - py1); ctx.clip();
+      function line(f, col, lw) { ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.beginPath(); ctx.moveTo(PX(XO.M0), PY(f(XO.M0))); ctx.lineTo(PX(XO.M1), PY(f(XO.M1))); ctx.stroke(); }
+      line(function (lm) { return d * lm + Math.log10(XO.TC / S); }, css('--ink-2'), 1.8);
+      line(function (lm) { return lm + Math.log10(tq); }, css('--qu'), 2.6);
+      ctx.restore();
+      var lms = Math.log10(ms), lts = Math.log10(ts), inside = lms <= XO.M1 && lts <= XO.T1;
+      if (inside) {
+        ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(PX(lms), py0); ctx.lineTo(PX(lms), PY(lts)); ctx.lineTo(px0, PY(lts)); ctx.stroke();
+        ctx.fillStyle = css('--qu'); ctx.beginPath(); ctx.arc(PX(lms), PY(lts), 5.5, 0, 7); ctx.fill();
+        font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'left'; put(ctx, 'T* = ' + xoSpan(ts), PX(lms) + 10, PY(lts) + 16, w, true);
+      } else { font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right'; put(ctx, tr('交叉点在图的外面', 'the crossover lies outside the plot'), px1 - 6, py0 - 10, w, true); }
+      // phone: both lines run far below these labels, but the guide line of T* can cross one, so they are drawn over it on a patch
+      marks.forEach(function (mk) { font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, mk[0], px0 + 6, mk[1] - 4, w, true); });
+      var kx = px0 + 12, ky = py1 + 10;                                       // the key, in the empty corner at the top left
+      [[css('--qu'), 2.6, tr('量子：M·t_Q', 'quantum: M·t_Q')], [css('--ink-2'), 1.8, tr('经典：M^d·t_C/S', 'classical: M^d·t_C/S')]].forEach(function (it, ii) {
+        ctx.strokeStyle = it[0]; ctx.lineWidth = it[1]; ctx.beginPath(); ctx.moveTo(kx, ky + ii * 16 - 4); ctx.lineTo(kx + 22, ky + ii * 16 - 4); ctx.stroke();
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; put(ctx, it[2], kx + 28, ky + ii * 16, w, true);
+      });
+      cv.cv.setAttribute('aria-label', tr('加速的交叉点：d = ', 'Crossover of a speedup: d = ') + d + ', t_Q = ' + xoSpan(tq) + ', S = ' + lkInt(S) + ', T* = ' + xoSpan(ts));
+      setRead(out, [
+        tr('量子：M 步，每步 t_Q = ', 'Quantum: M steps of t_Q = ') + xoSpan(tq) + tr(' · 经典：M^', ' each · classical: M^') + d + tr(' 步，每步 t_C = 33 ns，分给 ', ' steps of t_C = 33 ns each, ' + (S === 1 ? 'on ' : 'shared among ')) + (sc.v < 4 ? lkInt(S) : pow10(sc.v)) + tr(' 个核', S === 1 ? ' core' : ' cores'),
+        tr('每一步的差距 t_Q·S/t_C = ', 'Gap per step, t_Q·S/t_C = ') + sci10(gap, 2) + tr(' · 交叉点 M* = (差距)^(1/(d−1)) = ', ' · crossover at M* = (gap)^(1/(d−1)) = ') + (ms < 1e6 ? lkInt(ms) : sci10(ms, 2)),
+        tr('交叉时间 T* = t_Q·M* = ', 'Crossover time T* = t_Q·M* = ') + xoSpan(ts) + tr('：题目要大到量子也得算这么久，量子才开始领先', ': the quantum computer starts to lead only on problems that take it this long'),
+        tr('规模到 10·M* 时量子要算 ', 'At size 10·M* the quantum run takes ') + xoSpan(10 * ts) + tr('，经典要的时间是它的 10^(d−1) = ', ' and the classical one takes 10^(d−1) = ') + lkInt(Math.pow(10, d - 1)) + tr(' 倍', ' times as long')
+      ]);
+    }
+    sdg.addEventListener('change', draw); stq.addEventListener('change', draw);
+    sc.input.addEventListener('input', draw);
+    lifecycle(box, cv, draw);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells, bloch: bloch, precess: precess, whichway: whichway, eprcorr: eprcorr, chsh: chsh, mermin: mermin, bands: bands, laser: laser, nmr: nmr, gates: gates, grover: grover, period: period, transmon: transmon, repcode: repcode, surface: surface, bb84: bb84, teleport: teleport, link: link, ramsey: ramsey, qnoise: qnoise, squid: squid, xeb: xeb, hom: hom, crossover: crossover };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
