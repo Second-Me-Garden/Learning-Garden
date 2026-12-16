@@ -1261,7 +1261,365 @@
     lifecycle(box, cv, draw, tick);
   }
 
-  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel };
+  /* ---------------------------------------------------------------------------------------
+   * 13. Hydrogen orbitals. Lengths in units of a₀ (ρ = r/a₀).
+   *     u(ρ) = ρ·R(ρ) = e^{−ρ/n} · Σ_{k=l+1}^{n} a_k ρ^k,   a_{k+1} = 2(k/n − 1) / (k(k+1) − l(l+1)) · a_k
+   *                                                         (Feynman Lectures III, Eq. 19.50; the series stops at k = n)
+   *     P(r) = u² / ∫u² dρ is the radial probability;  ⟨r⟩ = [3n² − l(l+1)]/2 · a₀ is found here by numerical integration.
+   *     The angular factor is the unnormalised Θ_lm(θ) for l ≤ 3; |Y_lm|² does not depend on φ, so the x–z plane shows it all.
+   *     E_n = −RY_H / n²,  L = sqrt(l(l+1))·ħ,  L_z = m·ħ   (OpenStax University Physics 3, Eqs. 8.3 to 8.5).
+   * ------------------------------------------------------------------------------------- */
+  function hydRad(n, l) {
+    var a = [], k;
+    a[l + 1] = 1;
+    for (k = l + 1; k < n; k++) a[k + 1] = 2 * (k / n - 1) / (k * (k + 1) - l * (l + 1)) * a[k];
+    function poly(rho, shift) { var s = 0, p = Math.pow(rho, l + 1 - shift); for (var j = l + 1; j <= n; j++) { s += a[j] * p; p *= rho; } return s * Math.exp(-rho / n); }
+    return { u: function (rho) { return poly(rho, 0); }, R: function (rho) { return poly(rho, 1); } };
+  }
+  function hydAng(l, m, c, s) {                  // c = cos θ, s = sin θ
+    m = Math.abs(m);
+    if (l === 0) return 1;
+    if (l === 1) return m === 0 ? c : s;
+    if (l === 2) return m === 0 ? 3 * c * c - 1 : m === 1 ? s * c : s * s;
+    return m === 0 ? c * (5 * c * c - 3) : m === 1 ? s * (5 * c * c - 1) : m === 2 ? s * s * c : s * s * s;
+  }
+  function orbital(box) {
+    var cv = makeCanvas(box, 0.5, 340, 600), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sn = slider(row, '主量子数 n', 'Principal quantum number n', 1, 4, 1, 1);
+    var sl = slider(row, '角量子数 l', 'Angular quantum number l', 0, 3, 1, 0);
+    var sm = slider(row, '磁量子数 m', 'Magnetic quantum number m', -3, 3, 1, 0);
+    var out = readout(box);
+    var HALF = [6, 16, 30, 48], RMAX = [8, 20, 40, 60], STEP = [2, 5, 10, 15], BAR = [1, 5, 10, 10], LET = 'spdf', cache = {};
+
+    function model(n, l) {
+      var key = n + '-' + l; if (cache[key]) return cache[key];
+      var f = hydRad(n, l), dr = 0.01, rm = 30 * n + 20, N = 0, mean = 0, pk = 0, rp = 0, i, r, u2;
+      for (i = 1; i <= rm / dr; i++) { r = i * dr; u2 = f.u(r); u2 *= u2; N += u2 * dr; mean += r * u2 * dr; if (u2 > pk) { pk = u2; rp = r; } }
+      return (cache[key] = { u: f.u, R: f.R, N: N, mean: mean / N, rpeak: rp, pmax: pk / N });
+    }
+    function clamp() {
+      var n = sn.v; sl.input.max = n - 1; if (sl.v > n - 1) sl.input.value = n - 1;
+      var l = sl.v; sm.input.min = -l; sm.input.max = l; if (sm.v > l) sm.input.value = l; if (sm.v < -l) sm.input.value = -l;
+    }
+    function draw() {
+      clamp();
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, n = sn.v, l = sl.v, m = sm.v, M = model(n, l);
+      sn.out.textContent = String(n); sl.out.textContent = l + ' (' + LET[l] + ')'; sm.out.textContent = num(m, 0);
+      ctx.clearRect(0, 0, w, h);
+      var side = Math.round(phone ? Math.min(w - 20, 300) : Math.min(h - 44, w * 0.44)), mx = phone ? Math.round((w - side) / 2) : 12, my = 30, half = HALF[n - 1];
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('过原子核的 x–z 截面上的 |ψ|²（颜色越浓越大）', phone ? '|ψ|² on the x–z plane (stronger colour = larger)' : '|ψ|² on the x–z plane through the nucleus (stronger colour = larger)'), phone ? 10 : mx, 16, w);
+      // the density on a G × G grid; the shade follows (|ψ|²/max)^0.4, so that the faint outer parts can be seen
+      var G = 96, cell = side / G, dens = [], peak = 0, i, j;
+      for (j = 0; j < G; j++) for (i = 0; i < G; i++) {
+        var x = (i + 0.5) / G * 2 * half - half, z = half - (j + 0.5) / G * 2 * half, r = Math.sqrt(x * x + z * z);
+        var R = M.R(r), A = hydAng(l, m, z / r, Math.abs(x) / r), d = R * R * A * A;
+        dens.push(d); if (d > peak) peak = d;
+      }
+      ctx.fillStyle = css('--qu');
+      for (j = 0; j < G; j++) for (i = 0; i < G; i++) {
+        var al = Math.pow(dens[j * G + i] / peak, 0.4), cx0 = Math.round(i * cell), cy0 = Math.round(j * cell);     // whole pixels, so that cells neither overlap nor gap
+        if (al > 0.012) { ctx.globalAlpha = Math.min(1, al); ctx.fillRect(mx + cx0, my + cy0, Math.round((i + 1) * cell) - cx0, Math.round((j + 1) * cell) - cy0); }
+      }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(mx + 0.5, my + 0.5, side - 1, side - 1);
+      var bl = BAR[n - 1] / (2 * half) * side;
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(mx + 8, my + side - 9); ctx.lineTo(mx + 8 + bl, my + side - 9); ctx.stroke();
+      font(ctx, 11, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'left';
+      put(ctx, BAR[n - 1] + ' a₀', mx + 8, my + side - 15, w, true);
+      put(ctx, 'z ↑', mx + 8, my + 16, w, true);
+      ctx.textAlign = 'right'; put(ctx, 'x →', mx + side - 8, my + side - 9, w, true);
+      // the radial probability
+      var gx0 = phone ? 42 : mx + side + 56, gx1 = w - 14, gt = phone ? my + side + 26 : 16, gy1 = gt + 66, gy0 = h - 34, rmax = RMAX[n - 1];
+      var GX = function (rr) { return gx0 + rr / rmax * (gx1 - gx0); }, GY = function (p) { return gy0 - p / (M.pmax * 1.06) * (gy0 - gy1); };
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('径向概率 P(r) = r²·R²（离核 r 处、每单位距离的概率）', 'Radial probability P(r) = r²·R² (per unit of distance r)'), gx0 - 30, gt, w);
+      var bohr = n * n, legend = [
+        [[], css('--ink'), tr('最可能的 r = ', 'most probable r = ') + fmt(M.rpeak, 2) + ' a₀'],
+        [[5, 4], css('--ink'), tr('平均 ⟨r⟩ = ', 'mean ⟨r⟩ = ') + fmt(M.mean, 2) + ' a₀'],
+        [[2, 3], css('--ink-3'), tr('Bohr 轨道半径 n²·a₀ = ', 'Bohr orbit radius n²·a₀ = ') + bohr + ' a₀']];
+      legend.forEach(function (g, k) {
+        var ly = gt + 17 + 15 * k;
+        ctx.strokeStyle = g[1]; ctx.lineWidth = 1.5; ctx.setLineDash(g[0]); ctx.beginPath(); ctx.moveTo(gx0 - 30, ly - 4); ctx.lineTo(gx0 - 8, ly - 4); ctx.stroke(); ctx.setLineDash([]);
+        ctx.fillStyle = css('--ink-2'); put(ctx, g[2], gx0 - 2, ly, w);
+      });
+      axes(ctx, gx0, gy0, gx1, gy1);
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      for (var t = 0; t <= rmax; t += STEP[n - 1]) { ctx.fillRect(GX(t) - 0.5, gy0, 1, 4); ctx.fillText(String(t), GX(t), gy0 + 15); }
+      ctx.textAlign = 'right'; put(ctx, 'r / a₀', gx1, gy0 + 29, w);
+      ctx.beginPath(); ctx.moveTo(gx0, gy0);
+      for (var px = gx0; px <= gx1; px += 0.5) { var rr = (px - gx0) / (gx1 - gx0) * rmax, u = M.u(rr); ctx.lineTo(px, GY(u * u / M.N)); }
+      ctx.lineTo(gx1, gy0); ctx.closePath(); ctx.fillStyle = css('--qu'); ctx.globalAlpha = 0.3; ctx.fill(); ctx.globalAlpha = 1; ctx.strokeStyle = css('--qu'); ctx.lineWidth = 1.6; ctx.stroke();
+      [[M.rpeak, [], css('--ink'), GY(M.pmax)], [M.mean, [5, 4], css('--ink'), gy1], [bohr, [2, 3], css('--ink-3'), gy1]].forEach(function (g) {
+        ctx.strokeStyle = g[2]; ctx.lineWidth = 1.3; ctx.setLineDash(g[1]); ctx.beginPath(); ctx.moveTo(GX(g[0]), gy0); ctx.lineTo(GX(g[0]), g[3]); ctx.stroke(); ctx.setLineDash([]);
+      });
+      var name = n + LET[l], LL = Math.sqrt(l * (l + 1));
+      cv.cv.setAttribute('aria-label', tr('氢原子轨道 ', 'Hydrogen orbital ') + name + ', m = ' + num(m, 0));
+      setRead(out, [
+        name + tr('（n = ', ' (n = ') + n + ', l = ' + l + ', m = ' + num(m, 0) + tr('）', ')') + ' · E = −' + fmt(RY_H, 3) + ' eV / n² = ' + num(-RY_H / (n * n), 3) + ' eV',
+        l === 0 ? tr('L = 0：没有轨道角动量，概率云是球对称的', 'L = 0: no orbital angular momentum; the cloud is spherically symmetric')
+                : 'L = √(l(l+1))·ħ = ' + fmt(LL, 3) + ' ħ · L_z = m·ħ = ' + num(m, 0) + ' ħ · ' + tr('L 与 z 轴的夹角 ', 'angle between L and the z axis ') + fmt(Math.acos(m / LL) * 180 / Math.PI, 1) + '°',
+        tr('节面：球形 n − l − 1 = ', 'Nodal surfaces: spherical n − l − 1 = ') + (n - l - 1) + tr('，过原子核的 l = ', ', through the nucleus l = ') + l + tr('，一共 n − 1 = ', ', in all n − 1 = ') + (n - 1),
+        tr('最可能的 r = ', 'Most probable r = ') + fmt(M.rpeak, 2) + ' a₀ · ⟨r⟩ = ' + fmt(M.mean, 2) + ' a₀ · [3n² − l(l+1)]/2 = ' + fmt((3 * n * n - l * (l + 1)) / 2, 2),
+        tr('第 ', 'Shell ') + n + tr(' 层共有 n² = ', ' has n² = ') + n * n + tr(' 个轨道，算上自旋可放 2n² = ', (n === 1 ? ' orbital' : ' orbitals') + ', room for 2n² = ') + 2 * n * n + tr(' 个电子', ' electrons with spin')
+      ]);
+    }
+    [sn.input, sl.input, sm.input].forEach(function (i) { i.addEventListener('input', draw); });
+    lifecycle(box, cv, draw);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 14. Three Stern–Gerlach analysers in series, for spin 1/2.
+   *     Analyser 1 is along z and keeps the “up” beam. Analyser 2 is along a direction at angle θ from z and keeps
+   *     its “+” or its “−” beam (or is taken out). Analyser 3 is along z again and counts both of its beams.
+   *     From “up” along one axis, the probability of “+” along an axis at angle θ to it is cos²(θ/2), of “−” sin²(θ/2)
+   *     (Feynman Lectures III, Eq. 6.36 and Table 6-2). Each atom’s fate is drawn with Math.random(), so counts fluctuate.
+   * ------------------------------------------------------------------------------------- */
+  function sgseries(box) {
+    var cv = makeCanvas(box, 0.26, 230, 236), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var mode = select(row, '第 2 台', 'Analyser 2', [
+      { value: 'plus', zh: '装上，只留「+」一束', en: 'in place, keeps its “+” beam' },
+      { value: 'minus', zh: '装上，只留「−」一束', en: 'in place, keeps its “−” beam' },
+      { value: 'none', zh: '不装', en: 'taken out' }], 'plus');
+    var sth = slider(row, '第 2 台的方向 θ（°，从 z 轴量起）', 'Direction θ of analyser 2 (°, from the z axis)', 0, 180, 5, 90);
+    var row2 = el('div', { class: 'qsim-row' }); box.appendChild(row2);
+    var send = button(row2, '发射 200 个原子', 'Send 200 atoms');
+    var clr = button(row2, '清零', 'Reset the counts');
+    var out = readout(box);
+    var S = { atoms: [], queue: 0, acc: 0, n0: 0, n1: 0, n2: 0, up: 0, dn: 0 };
+
+    function probs() {
+      var th = sth.v * Math.PI / 180, c2 = Math.pow(Math.cos(th / 2), 2), m = mode.value;
+      var p2 = m === 'none' ? 1 : m === 'plus' ? c2 : 1 - c2;          // passing analyser 2
+      var pu = m === 'none' ? 1 : m === 'plus' ? c2 : 1 - c2;          // then “up” at analyser 3
+      return { p2: p2, pu: pu, c2: c2 };
+    }
+    function geo() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, bw = phone ? 40 : 56, bh = phone ? 46 : 56, dy = phone ? 12 : 14, m = mode.value;
+      var x1 = w * 0.245, x2 = w * 0.51, x3 = w * 0.775, y1 = Math.round(h * 0.6), y2 = y1 - dy, y3 = m === 'none' ? y2 : m === 'plus' ? y2 - dy : y2 + dy;
+      return { w: w, h: h, phone: phone, bw: bw, bh: bh, dy: dy, x1: x1, x2: x2, x3: x3, y1: y1, y2: y2, y3: y3, ox: phone ? 34 : 50, xe: w - (phone ? 34 : 46), st: phone ? 20 : 26, m: m };
+    }
+    function route(g, a) {                                              // the polyline one atom follows
+      var p = [[g.ox, g.y1], [g.x1 - g.bw / 2, g.y1]];
+      if (!a.p1) { p.push([g.x1 + g.bw / 2, g.y1 + g.dy], [g.x1 + g.bw / 2 + g.st, g.y1 + g.dy]); return p; }
+      p.push([g.x1 + g.bw / 2, g.y2], [g.x2 - g.bw / 2, g.y2]);
+      if (g.m !== 'none') {
+        var keep = g.m === 'plus' ? -g.dy : g.dy;
+        if (!a.p2) { p.push([g.x2 + g.bw / 2, g.y2 - keep], [g.x2 + g.bw / 2 + g.st, g.y2 - keep]); return p; }
+        p.push([g.x2 + g.bw / 2, g.y2 + keep]);
+      }
+      p.push([g.x3 - g.bw / 2, g.y3], [g.x3 + g.bw / 2, g.y3 + (a.up ? -g.dy : g.dy)], [g.xe, g.y3 + (a.up ? -g.dy : g.dy)]);
+      return p;
+    }
+    function fate() { var P = probs(), a = { p1: Math.random() < 0.5 }; a.p2 = a.p1 && Math.random() < P.p2; a.up = a.p2 && Math.random() < P.pu; return a; }
+    function tally(a) { S.n0++; if (a.p1) S.n1++; if (a.p2) { S.n2++; if (a.up) S.up++; else S.dn++; } }
+    function reset() { S.atoms = []; S.queue = 0; S.acc = 0; S.n0 = S.n1 = S.n2 = S.up = S.dn = 0; }
+    function at(p, s) {                                                 // the point a distance s along a polyline
+      for (var i = 1; i < p.length; i++) {
+        var dx = p[i][0] - p[i - 1][0], dyy = p[i][1] - p[i - 1][1], d = Math.sqrt(dx * dx + dyy * dyy);
+        if (s <= d) return [p[i - 1][0] + dx * s / d, p[i - 1][1] + dyy * s / d];
+        s -= d;
+      }
+      return null;
+    }
+    function dial(x, y, th, label, g) {
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, y, 12, 0, 7); ctx.stroke();
+      ctx.strokeStyle = css('--ink'); ctx.fillStyle = css('--ink'); ctx.lineWidth = 1.8;
+      arrowTo(ctx, x - 9 * Math.sin(th), y + 9 * Math.cos(th), x + 11 * Math.sin(th), y - 11 * Math.cos(th), 5);
+      font(ctx, 11, true); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center'; put(ctx, label, x, y - 18, g.w);
+    }
+    function seg(a, b, frac, col) {
+      if (frac < 1e-9) { ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.setLineDash([2, 4]); } else { ctx.strokeStyle = col || css('--qu'); ctx.lineWidth = 1 + 7 * frac; ctx.globalAlpha = 0.4; }
+      ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke(); ctx.setLineDash([]); ctx.globalAlpha = 1;
+    }
+    function draw() {
+      var g = geo(), P = probs(), w = g.w, th = sth.v * Math.PI / 180, hb = g.bw / 2;
+      sth.out.textContent = fmt(sth.v, 0) + '°';
+      ctx.clearRect(0, 0, w, g.h);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      if (g.phone) { put(ctx, tr('三台 Stern–Gerlach 分析器串联（示意图）', 'Three Stern–Gerlach analysers in series (schematic)'), 8, 16, w); put(ctx, tr('圆盘里的箭头是各台磁场的方向', 'The arrow in each dial is the direction of that field'), 8, 31, w); }
+      else put(ctx, tr('三台 Stern–Gerlach 分析器串联（示意图；圆盘里的箭头是各台磁场的方向）', 'Three Stern–Gerlach analysers in series (schematic; the arrow in each dial is the direction of that field)'), 8, 16, w);
+      // the beams, as wide as the share of the atoms they carry
+      var keep = g.m === 'plus' ? -g.dy : g.dy, f2 = 0.5 * P.p2;
+      seg([g.ox, g.y1], [g.x1 - hb, g.y1], 1);
+      seg([g.x1 + hb, g.y2], [g.x2 - hb, g.y2], 0.5); seg([g.x1 + hb, g.y1 + g.dy], [g.x1 + hb + g.st, g.y1 + g.dy], 0.5);
+      if (g.m === 'none') seg([g.x2 - hb, g.y2], [g.x3 - hb, g.y3], 0.5);
+      else { seg([g.x2 + hb, g.y2 + keep], [g.x3 - hb, g.y3], f2); seg([g.x2 + hb, g.y2 - keep], [g.x2 + hb + g.st, g.y2 - keep], 0.5 - f2); }
+      seg([g.x3 + hb, g.y3 - g.dy], [g.xe, g.y3 - g.dy], f2 * P.pu); seg([g.x3 + hb, g.y3 + g.dy], [g.xe, g.y3 + g.dy], f2 * (1 - P.pu));
+      // the oven, the stops and the analysers
+      ctx.fillStyle = css('--ink-3'); ctx.globalAlpha = 0.35; ctx.fillRect(g.ox - 26, g.y1 - 16, 26, 32); ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--ink-2'); ctx.lineWidth = 1.5; ctx.strokeRect(g.ox - 26, g.y1 - 16, 26, 32);
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center'; put(ctx, tr('炉', 'oven'), g.ox - 13, g.y1 + 32, w);
+      ctx.strokeStyle = css('--ink'); ctx.lineWidth = 3; ctx.beginPath();
+      ctx.moveTo(g.x1 + hb + g.st + 2, g.y1 + g.dy - 8); ctx.lineTo(g.x1 + hb + g.st + 2, g.y1 + g.dy + 8);
+      if (g.m !== 'none') { ctx.moveTo(g.x2 + hb + g.st + 2, g.y2 - keep - 8); ctx.lineTo(g.x2 + hb + g.st + 2, g.y2 - keep + 8); }
+      ctx.stroke();
+      [[g.x1, g.y1, 'z', 0, 1], [g.x2, g.y2, 'θ', th, 2], [g.x3, g.y3, 'z', 0, 3]].forEach(function (b) {
+        var ghost = b[4] === 2 && g.m === 'none';
+        ctx.fillStyle = css('--surface-2'); ctx.fillRect(b[0] - hb, b[1] - g.bh / 2, g.bw, g.bh);
+        ctx.strokeStyle = css(ghost ? '--ink-3' : '--ink-2'); ctx.lineWidth = 1.5; if (ghost) ctx.setLineDash([4, 4]);
+        ctx.strokeRect(b[0] - hb, b[1] - g.bh / 2, g.bw, g.bh); ctx.setLineDash([]);
+        font(ctx, 12, true); ctx.fillStyle = css(ghost ? '--ink-3' : '--ink'); ctx.textAlign = 'center'; ctx.fillText(ghost ? '—' : b[2], b[0], b[1] + 4);
+        if (!ghost) dial(b[0], b[1] - g.bh / 2 - 18, b[3], b[4] === 2 ? 'θ = ' + fmt(sth.v, 0) + '°' : 'z', g);
+        font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+        put(ctx, ghost ? tr('第 2 台：不装', 'No. 2: taken out') : tr('第 ' + b[4] + ' 台', 'No. ' + b[4]), b[0], b[1] + g.bh / 2 + 15, w);
+      });
+      // the atoms in flight
+      ctx.fillStyle = css('--qu');
+      S.atoms.forEach(function (a) { var q = at(a.path, a.s); if (q) { ctx.beginPath(); ctx.arc(q[0], q[1] + a.j, 2.2, 0, 7); ctx.fill(); } });
+      // the counts
+      font(ctx, 11, true); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      put(ctx, String(S.n0 - S.n1), g.x1 + hb + g.st + 2, g.y1 + g.dy + 22, w);
+      if (g.m !== 'none') put(ctx, String(S.n1 - S.n2), g.x2 + hb + g.st + 2, g.y2 - keep + (keep < 0 ? 22 : -13), w);
+      ctx.fillStyle = css('--ink'); ctx.textAlign = 'right';
+      put(ctx, '↑ ' + S.up, w - 4, g.y3 - g.dy - 8, w); put(ctx, '↓ ' + S.dn, w - 4, g.y3 + g.dy + 17, w);
+      cv.cv.setAttribute('aria-label', tr('三台 Stern–Gerlach 分析器串联，第 2 台 θ = ', 'Three Stern–Gerlach analysers in series, analyser 2 at θ = ') + fmt(sth.v, 0) + '°');
+      var n3 = S.up + S.dn, sd = n3 ? Math.sqrt(P.pu * (1 - P.pu) / n3) : 0;
+      setRead(out, [
+        tr('第 1 台（z）：出炉的原子一半通过，留下的都是「z 上」', 'Analyser 1 (z): half the atoms from the oven pass, all of them “z-up”'),
+        g.m === 'none' ? tr('第 2 台：不装', 'Analyser 2: taken out')
+          : tr('第 2 台（θ = ', 'Analyser 2 (θ = ') + fmt(sth.v, 0) + tr('°，留「', '°, keeps “') + (g.m === 'plus' ? '+' : '−') + tr('」）：通过的概率 ', '”): probability of passing ') + (g.m === 'plus' ? 'cos²(θ/2)' : 'sin²(θ/2)') + ' = ' + fmt(P.p2, 4),
+        P.p2 < 1e-9 ? tr('第 3 台（z）：没有原子能通过第 2 台，这里什么也测不到', 'Analyser 3 (z): no atom can pass analyser 2, so nothing arrives here')
+                    : tr('第 3 台（z）：「上」的概率 ', 'Analyser 3 (z): probability of “up” ') + fmt(P.pu, 4) + tr(' · 「下」的概率 ', ' · of “down” ') + fmt(1 - P.pu, 4),
+        tr('计数：出炉 ', 'Counts: from the oven ') + S.n0 + tr(' · 过第 1 台 ', ' · past analyser 1 ') + S.n1 + (g.m === 'none' ? '' : tr(' · 过第 2 台 ', ' · past analyser 2 ') + S.n2) + tr(' · 上 ', ' · up ') + S.up + tr(' · 下 ', ' · down ') + S.dn,
+        S.n0 && !n3 ? tr('还没有原子到达第 3 台', 'No atom has reached analyser 3 yet') :
+        n3 ? tr('到达第 3 台的原子里「上」占 ', 'Share of “up” among the atoms reaching analyser 3: ') + fmt(S.up / n3, 3) + tr('（预期 ', ' (expected ') + fmt(P.pu, 3) + ' ± ' + fmt(sd, 3) + tr('）', ')')
+           : tr('点「发射 200 个原子」开始计数', 'Press “Send 200 atoms” to start counting')
+      ]);
+    }
+    function tick(dt) {
+      var g = geo(), i;
+      S.acc += dt * 90;
+      while (S.acc >= 1 && S.queue > 0) { S.acc -= 1; S.queue--; var a = fate(); a.path = route(g, a); a.s = 0; a.j = (Math.random() - 0.5) * 5; S.atoms.push(a); }
+      if (S.queue === 0) S.acc = 0;
+      for (i = S.atoms.length - 1; i >= 0; i--) {
+        S.atoms[i].s += dt * g.w * 0.5;
+        if (!at(S.atoms[i].path, S.atoms[i].s)) { tally(S.atoms[i]); S.atoms.splice(i, 1); }
+      }
+    }
+    function changed() { reset(); draw(); }
+    sth.input.addEventListener('input', changed); mode.addEventListener('change', changed);
+    clr.addEventListener('click', changed);
+    send.addEventListener('click', function () {
+      if (reduceMotion) { for (var i = 0; i < 200; i++) tally(fate()); draw(); return; }
+      S.queue += 200; life.kick();
+    });
+    var life = lifecycle(box, cv, draw, tick);
+  }
+
+  /* ---------------------------------------------------------------------------------------
+   * 15. Filling the seats: ground configurations and first ionisation energies of H to Kr.
+   *     Seats per subshell 2(2l + 1). The filling order 1s 2s 2p 3s 3p 4s 3d 4p is the (n + l, n) rule; chromium and
+   *     copper depart from it (3d⁵4s¹ and 3d¹⁰4s¹). Configurations and energies: NIST Atomic Spectra Database 5.12
+   *     (energies rounded to 0.001 eV).  Z_eff = n·sqrt(I / E_R), with n the outermost shell and E_R = 13.605693 eV.
+   * ------------------------------------------------------------------------------------- */
+  var ELS = 'H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr'.split(' ');
+  var ELZH = '氢 氦 锂 铍 硼 碳 氮 氧 氟 氖 钠 镁 铝 硅 磷 硫 氯 氩 钾 钙 钪 钛 钒 铬 锰 铁 钴 镍 铜 锌 镓 锗 砷 硒 溴 氪'.split(' ');
+  var ELEN = 'hydrogen helium lithium beryllium boron carbon nitrogen oxygen fluorine neon sodium magnesium aluminium silicon phosphorus sulfur chlorine argon potassium calcium scandium titanium vanadium chromium manganese iron cobalt nickel copper zinc gallium germanium arsenic selenium bromine krypton'.split(' ');
+  var IE1 = [13.598, 24.587, 5.392, 9.323, 8.298, 11.260, 14.534, 13.618, 17.423, 21.565, 5.139, 7.646, 5.986, 8.152, 10.487,
+             10.360, 12.968, 15.760, 4.341, 6.113, 6.561, 6.828, 6.746, 6.767, 7.434, 7.902, 7.881, 7.640, 7.726, 9.394,
+             5.999, 7.899, 9.789, 9.752, 11.814, 14.000];
+  var SUBS = [['1s', 2, 1], ['2s', 2, 2], ['2p', 6, 2], ['3s', 2, 3], ['3p', 6, 3], ['4s', 2, 4], ['3d', 10, 3], ['4p', 6, 4]];   // in filling order: name, seats, n
+  var E_RYD = 13.605693;                         // eV, Rydberg energy for an infinitely heavy nucleus (CODATA 2022)
+  function shellRule(Z) { var left = Z; return SUBS.map(function (s) { var k = Math.min(left, s[1]); left -= k; return k; }); }
+  function shellConf(Z) { var c = shellRule(Z); if (Z === 24 || Z === 29) { c[5] = 1; c[6] += 1; } return c; }
+  function confText(c, Z) {
+    var SUP = '⁰¹²³⁴⁵⁶⁷⁸⁹', sup = function (k) { return String(k).split('').map(function (d) { return SUP[d]; }).join(''); };
+    var from = Z > 18 ? 5 : Z > 10 ? 3 : 0, parts = [];
+    [0, 1, 2, 3, 4, 6, 5, 7].forEach(function (i) { if (c[i] > 0 && (i >= from)) parts.push(SUBS[i][0] + sup(c[i])); });   // NIST order: 3d before 4s
+    return (Z > 18 ? '[Ar] ' : Z > 10 ? '[Ne] ' : '') + parts.join(' ');
+  }
+  function shells(box) {
+    var cv = makeCanvas(box, 0.5, 340, 560), ctx = cv.ctx;
+    var row = el('div', { class: 'qsim-row' }); box.appendChild(row);
+    var sZ = slider(row, '原子序数 Z（电子个数）', 'Atomic number Z (number of electrons)', 1, 36, 1, 11);
+    var play = button(row, '▶ 逐个加电子 / 暂停', '▶ Add electrons one by one / pause');
+    var out = readout(box);
+    var S = { z: 11, playing: false }, PERIODS = [[1, 2], [3, 10], [11, 18], [19, 36]], GROUPS = [[0], [1, 2], [3, 4], [5, 6, 7]];
+
+    function draw() {
+      var w = cv.size.w, h = cv.size.h, phone = w < PHONE, Z = sZ.v, c = shellConf(Z), prev = Z > 1 ? shellConf(Z - 1) : SUBS.map(function () { return 0; });
+      var per = Z <= 2 ? 0 : Z <= 10 ? 1 : Z <= 18 ? 2 : 3;
+      sZ.out.textContent = Z + ' ' + ELS[Z - 1];
+      ctx.clearRect(0, 0, w, h);
+      // the seats
+      var seat = phone ? 12 : 14, gap = 3, lx = 34, pb = phone ? 290 : h - 30, rowH = phone ? 26 : Math.min(34, (pb - 60) / 9.4), y = pb - rowH, ys = [];
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('每个方格是一个态（n, l, m, m_s），只能坐一个电子', 'Each square is one state (n, l, m, m_s): one electron'), 8, 16, w);
+      SUBS.forEach(function (s, i) {
+        ys[i] = y;
+        font(ctx, 12, true); ctx.fillStyle = css('--ink'); ctx.textAlign = 'right'; ctx.fillText(s[0], lx - 6, y + seat - 2);
+        for (var k = 0; k < s[1]; k++) {
+          var sx = lx + k * (seat + gap);
+          if (k < c[i]) { ctx.fillStyle = css('--qu'); ctx.globalAlpha = k >= prev[i] ? 1 : 0.55; ctx.fillRect(sx, y, seat, seat); ctx.globalAlpha = 1; if (k >= prev[i]) { ctx.strokeStyle = css('--ink'); ctx.lineWidth = 2; ctx.strokeRect(sx, y, seat, seat); } }
+          else { ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1; ctx.strokeRect(sx + 0.5, y + 0.5, seat - 1, seat - 1); }
+        }
+        font(ctx, 11, true); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left'; ctx.fillText(c[i] + '/' + s[1], lx + s[1] * (seat + gap) + 4, y + seat - 2);
+        y -= rowH + ((i === 0 || i === 2 || i === 4) ? rowH * 0.4 : 0);
+      });
+      var bx = lx + 10 * (seat + gap) + 46;
+      GROUPS.forEach(function (gr, p) {
+        var top = ys[gr[gr.length - 1]] - 2, bot = ys[gr[0]] + seat + 2, on = p === per;
+        ctx.strokeStyle = css(on ? '--ink' : '--ink-3'); ctx.lineWidth = on ? 2 : 1; ctx.beginPath(); ctx.moveTo(bx - 5, top); ctx.lineTo(bx, top); ctx.lineTo(bx, bot); ctx.lineTo(bx - 5, bot); ctx.stroke();
+        font(ctx, 11); ctx.fillStyle = css(on ? '--ink' : '--ink-2'); ctx.textAlign = 'left';
+        put(ctx, tr('第 ' + (p + 1) + ' 周期：' + (PERIODS[p][1] - PERIODS[p][0] + 1) + ' 个', 'Period ' + (p + 1) + ': ' + (PERIODS[p][1] - PERIODS[p][0] + 1)), bx + 6, (top + bot) / 2 + 4, phone ? w : w * 0.5);
+      });
+      font(ctx, 11); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'left';
+      put(ctx, tr('↑ 能量（示意，不按比例）', '↑ energy (schematic, not to scale)'), 8, pb + 16, w);
+      // first ionisation energies
+      var gx0 = (phone ? 0 : w * 0.5) + 44, gx1 = w - 14, gy0 = h - 34, gy1 = phone ? pb + 62 : 40;
+      var GX = function (z) { return gx0 + (z - 0.2) / 36.6 * (gx1 - gx0); }, GY = function (e) { return gy0 - e / 27 * (gy0 - gy1); };
+      put(ctx, tr('第一电离能（eV，NIST）：拿走最外层一个电子要花的能量', phone ? 'First ionisation energy (eV, NIST) of the outer electron' : 'First ionisation energy (eV, NIST): the cost of removing one outer electron'), gx0 - 34, gy1 - 14, w);
+      axes(ctx, gx0, gy0, gx1, gy1);
+      ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'right'; [0, 10, 20].forEach(function (e) { ctx.fillText(String(e), gx0 - 5, GY(e) + 4); });
+      ctx.textAlign = 'center'; [1, 10, 18, 36].forEach(function (z) { ctx.fillRect(GX(z) - 0.5, gy0, 1, 4); ctx.fillText(String(z), GX(z), gy0 + 15); });
+      ctx.textAlign = 'right'; put(ctx, 'Z', gx1, gy0 + 29, w);
+      ctx.fillStyle = css('--ink-3'); ctx.globalAlpha = 0.12; ctx.fillRect(GX(PERIODS[per][0] - 0.5), gy1, GX(PERIODS[per][1] + 0.5) - GX(PERIODS[per][0] - 0.5), gy0 - gy1); ctx.globalAlpha = 1;
+      ctx.strokeStyle = css('--ink-3'); ctx.lineWidth = 1.2; ctx.beginPath();
+      IE1.forEach(function (e, i) { if (i === 0) ctx.moveTo(GX(1), GY(e)); else ctx.lineTo(GX(i + 1), GY(e)); }); ctx.stroke();
+      IE1.forEach(function (e, i) { ctx.fillStyle = css(i + 1 <= Z ? '--qu' : '--ink-3'); ctx.beginPath(); ctx.arc(GX(i + 1), GY(e), i + 1 === Z ? 5.5 : 2.4, 0, 7); ctx.fill(); });
+      font(ctx, 11, true); ctx.fillStyle = css('--ink-2'); ctx.textAlign = 'center';
+      [2, 10, 18, 36].forEach(function (z) { if (z !== Z && !(z === 2 && Z === 1)) put(ctx, ELS[z - 1], GX(z), GY(IE1[z - 1]) - 8, w); });
+      [3, 11, 19].forEach(function (z) { if (z !== Z) put(ctx, ELS[z - 1], GX(z), GY(IE1[z - 1]) + 16, w); });
+      ctx.fillStyle = css('--ink'); font(ctx, 12, true);
+      if (Z <= 2) { ctx.textAlign = 'left'; put(ctx, ELS[Z - 1] + ' ' + fmt(IE1[Z - 1], 1), GX(Z) + 9, GY(IE1[Z - 1]) + 4, w, true); }
+      else put(ctx, ELS[Z - 1] + ' ' + fmt(IE1[Z - 1], 1), GX(Z), GY(IE1[Z - 1]) + ((Z === 3 || Z === 11 || Z === 19) ? 22 : -14), w, true);
+      cv.cv.setAttribute('aria-label', tr('电子组态和第一电离能：', 'Electron configuration and first ionisation energy: ') + ELS[Z - 1] + ', Z = ' + Z);
+      var nOut = Math.max.apply(null, SUBS.map(function (s, i) { return c[i] > 0 ? s[2] : 0; })), outer = 0;
+      SUBS.forEach(function (s, i) { if (s[2] === nOut) outer += c[i]; });
+      var rule = shellRule(Z), note;
+      if (Z === 24 || Z === 29) note = tr('例外：按填充顺序应是 ', 'An exception: the filling order would give ') + confText(rule, Z) + tr('，NIST 给出的是 ', '; NIST gives ') + confText(c, Z);
+      else if (Z === 1) note = tr('只有一个电子：能级就是 −13.6 eV/n²', 'A single electron: the levels are just −13.6 eV/n²');
+      else if (Z === 2 || Z === 10 || Z === 18 || Z === 36) note = tr('这一周期坐满了：惰性气体，本周期里电离能最高', 'This period is full: a noble gas, with the highest ionisation energy of its period');
+      else if (Z === 3 || Z === 11 || Z === 19) note = tr('新的一层的第一个电子：碱金属，本周期里电离能最低', 'The first electron of a new shell: an alkali metal, with the lowest ionisation energy of its period');
+      else if (Z >= 21 && Z <= 30) note = tr('4s 之后填的是 3d：这十个元素是过渡金属', 'After 4s it is 3d that fills: these ten elements are the transition metals');
+      else if (Z === 5 || Z === 13 || Z === 31) note = tr('p 支壳层的第一个电子：比前一个元素（', 'The first electron of a p subshell: easier to remove than in the element before (') + fmt(IE1[Z - 2], 3) + ' eV' + tr('）更容易电离', ')');
+      else note = tr('同一周期里核电荷越大，最外层电子大体上束缚得越紧', 'Within a period, the larger the nuclear charge, the more tightly (on the whole) the outer electrons are bound');
+      setRead(out, [
+        'Z = ' + Z + ' · ' + tr(ELZH[Z - 1], ELEN[Z - 1]) + ' ' + ELS[Z - 1] + ' · ' + confText(c, Z),
+        tr('第 ', 'Period ') + (per + 1) + tr(' 周期的第 ', ', element ') + (Z - PERIODS[per][0] + 1) + tr(' 个元素 · 最外层 n = ', ' · outermost shell n = ') + nOut + tr('，有 ', ' with ') + outer + tr(' 个电子', outer === 1 ? ' electron' : ' electrons'),
+        tr('第一电离能 I = ', 'First ionisation energy I = ') + fmt(IE1[Z - 1], 3) + ' eV · Z_eff = n·√(I/E_R) = ' + fmt(nOut * Math.sqrt(IE1[Z - 1] / E_RYD), 3),
+        note
+      ]);
+    }
+    function tick(dt) {
+      if (!S.playing) return;
+      S.z += dt * 2;
+      if (S.z >= 36) { S.z = 36; S.playing = false; }
+      sZ.input.value = Math.floor(S.z);
+    }
+    sZ.input.addEventListener('input', function () { S.playing = false; S.z = sZ.v; draw(); });
+    play.addEventListener('click', function () {
+      if (S.z >= 36) { S.z = 1; sZ.input.value = 1; }
+      if (reduceMotion) { S.z = Math.min(36, Math.floor(S.z) + 1); sZ.input.value = S.z; draw(); return; }
+      S.playing = !S.playing; life.kick();
+    });
+    var life = lifecycle(box, cv, draw, tick);
+  }
+
+  var SIMS = { blackbody: blackbody, photoelectric: photoelectric, hydrogen: hydrogen, doubleslit: doubleslit, matterwave: matterwave, orbitwave: orbitwave, phasor: phasor, euler: euler, eigen2: eigen2, boxstates: boxstates, packet: packet, tunnel: tunnel, orbital: orbital, sgseries: sgseries, shells: shells };
   function init() {
     document.querySelectorAll('.qsim[data-sim]').forEach(function (box) {
       var f = SIMS[box.dataset.sim];
