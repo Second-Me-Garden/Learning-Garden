@@ -179,6 +179,7 @@ After acceptance, do not edit the original semantic content or acceptance eviden
 
 | Date | Version | Status | Change | Decision owner |
 | --- | --- | --- | --- | --- |
+| 2026-12-22 | v1 | Accepted | Addendum (no change to requirements): passage selection principle from the Founder, 「挑选重要的时间线来。主要是学习歌颂赞美主的部分。还有非常重要的部分」; the passage plan lives in `docs/authoring/HEBREW_SYLLABUS.md` | Founder |
 | 2026-12-22 | v1 | Accepted | Accepted by the Founder (「那行」, 23:57Z); RQ-17 budget raised to Lockman's 1,000 NASB verses, passages chosen by importance | Founder |
 | 2026-12-22 | v1 | Review | RQ-17 budget set to 500 NASB verses; later sources left to the Founder | CEO |
 | 2026-12-22 | v1 | Review | Added RQ-17 (NASB 1995 past the ESV limit) before acceptance, on the Founder's request | CEO |
