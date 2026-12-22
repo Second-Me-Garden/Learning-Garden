@@ -158,7 +158,7 @@ In scope:
 
 | Requirement / acceptance ID | Technical plan | Delivery task | Review / QA evidence |
 | --- | --- | --- | --- |
-| RQ-01 to RQ-16 / AC-01 to AC-10 | Overhaul plan of 2026-12-16 (four read-only reviews) | A-002 (proposed) | Pending |
+| RQ-01 to RQ-17 / AC-01 to AC-10 | Overhaul plan of 2026-12-16 (four read-only reviews) | A-002 (proposed) | Pending |
 
 ## Decision and Acceptance
 
