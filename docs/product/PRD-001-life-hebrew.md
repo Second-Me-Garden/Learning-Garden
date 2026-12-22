@@ -29,6 +29,7 @@ Class: **Full**. This adds a new top-level category, a new course type and a new
   - There is no right-to-left handling, no Hebrew font, and no audio code. `scripts/check-site.mjs` types pages by path and lets unknown page types through almost unchecked.
 - Verified facts (2026-12-22):
   - The Hebrew text of the Westminster Leningrad Codex is public domain; the Open Scriptures Hebrew Bible lemma and morphology data are CC BY 4.0 (https://github.com/openscriptures/morphhb).
+  - NASB terms (https://www.lockman.org/permission-to-quote-copyright-trademark-information/, read 2026-12-22): quoting is allowed without written permission up to and including 1,000 verses, provided the verses are not a complete book, are not more than 50% of the total text of the work, and no more than 1,000 verses are stored in an electronic retrieval system. A copyright notice is required on the title page, copyright page or the section quoting it, naming only the years of the edition quoted.
   - ESV terms (https://www.crossway.org/permissions/): quoting is allowed without a license up to and including 500 verses, provided the quoted verses are not more than half of any one book, not 25% or more of the total text of the work, and not in a commentary or biblical reference work. A copyright notice is required. The ESV may not be quoted in a publication released under a Creative Commons license. The repository has no license file.
 - Assumptions:
   - The original 1919 Chinese Union Version (和合本) text is public domain, and the 1988 新标点和合本 is not; the exact source file is to be verified before the first lesson.
@@ -76,6 +77,7 @@ Class: **Full**. This adds a new top-level category, a new course type and a new
 | RQ-08 | A new page type `unit` (`topics/hebrew/unit-N-<slug>/`) with its own page contract and checker rules, separate from technical `phase` pages. | Must | Avoids technical-lesson rules. |
 | RQ-09 | Exercises beyond single choice: typing (with an on-screen Hebrew keyboard), ordering, matching; completion is stored in the existing `lg-quiz` format. | Must | Hub progress needs no change. |
 | RQ-10 | ESV use stays within Crossway's no-license terms: the checker counts ESV verses site-wide and fails above 500, fails if any book exceeds half, and the ESV notice appears on every page quoting it. No Creative Commons license is added to the repository while the ESV is quoted. | Must | crossway.org/permissions, 2026-12-22. |
+| RQ-17 | English translations: the ESV is shown up to its limit; passages past the ESV limit use the NASB 1995, chosen for its closeness to the Hebrew, within Lockman's terms (at most 1,000 NASB verses site-wide, no complete book, at most 50% of the work, notice naming 1995 only). The checker counts NASB verses as it counts ESV verses. Past both limits, a public-domain literal translation (ASV 1901) is used unless the Founder obtains permission. | Must | Founder 2026-12-22T23:55Z; lockman.org, 2026-12-22. |
 | RQ-11 | Chinese Bible text is the 1919 和合本 from a verified public-domain source; the Hebrew is WLC; OSHB data, if used, is credited. Every text block names its source. | Must | License facts above. |
 | RQ-12 | Psalms show both the Hebrew and the English/Chinese verse numbers where they differ. | Must | Hebrew counts superscriptions as verse 1. |
 | RQ-13 | A review page schedules items for spaced review and can export and import its data. | Should | Saved review data is hard to rebuild. |
@@ -116,7 +118,7 @@ In scope:
 | AC-03 | In a unit, with the switch on either language, each verse shows Hebrew, transliteration, gloss, 和合本 and ESV; explanations show one language only. | yes | Headless probe counting visible parts per verse in both modes. |
 | AC-04 | Hebrew is right-aligned and right-to-left only inside Hebrew elements; nothing else flips; numbers and brackets keep their order. | yes | Computed-style probe and renders. |
 | AC-05 | Vowel points render without clipping or overlap in the shipped font on Chrome headless, and the Founder confirms on iPhone Safari. | yes | Specimen page renders; Founder check. |
-| AC-06 | The checker fails a test page with 501 ESV verses, a page missing the ESV notice, a Hebrew character outside a `lang="he"` element, and an unknown page type. | yes | Checker self-tests. |
+| AC-06 | The checker fails a test page with 501 ESV verses, a test page with 1,001 NASB verses, a page missing the ESV notice, a Hebrew character outside a `lang="he"` element, and an unknown page type. | yes | Checker self-tests. |
 | AC-07 | Each exercise type has one passing and one failing case; completion writes `lg-quiz:he/unit-N`. | yes | Probe results. |
 | AC-08 | Every Bible text block names its source edition; the 和合本 source is documented as the 1919 text. | yes | Reviewer pass against the sources. |
 | AC-09 | Every grammar statement and gloss in a unit is checked against a named source by a Reviewer who did not write the unit. | yes | Reviewer report per unit. |
@@ -132,7 +134,9 @@ In scope:
 
 | Item | Type | Owner | Resolution / stop condition |
 | --- | --- | --- | --- |
-| ESV limit reached as the course grows | risk | Founder | At 400 verses, choose between a Crossway permission request and a public-domain English translation for further passages. |
+| ESV limit reached as the course grows | risk | Main Agent | At 400 ESV verses, warn the Founder; further passages switch to NASB 1995 (RQ-17). |
+| NASB limit reached | risk | Founder | At 800 NASB verses, choose between a Lockman permission request and ASV 1901. |
+| NASB 1995 versus NASB 2020 | assumption | Founder | 1995 recommended as the more literal edition; the Founder may choose 2020, which changes only the notice year and the text source. |
 | 和合本 source turns out to be the copyrighted 1988 punctuation | risk | Main Agent | Stop the first lesson until a 1919 source is verified. |
 | Vowel points render differently in Safari | risk | Designer | Founder checks the specimen on iPhone before units ship. |
 | Course pages counted as a "reference work" by Crossway | assumption | CEO | Keep pages as lessons; no verse-by-verse commentary of whole chapters beyond the quoted passages. |
@@ -163,6 +167,7 @@ In scope:
 - Founder decision reference:
   - 2026-12-16: 「添加一个生活类的大类，需要添加一个希伯来语的学习，需要三语学习，中文，英文，希伯来文。需要包括语法，发音。」
   - 2026-12-22: 「可以用旧约的创世纪和诗篇来作为希伯来文的学习。其中可以包括和合本和ESV。」
+  - 2026-12-22: 「那么没有ESV 的内容的可以换成 NVSB 吗，需要一份贴近希伯来原文的英文译本」 (read as NASB), giving RQ-17.
   - 2026-12-22: 「那就开始吧」, accepting the recommendations: modern Israeli reading pronunciation; no build step; no Life accent colour; no audio in the first version; explanations keep the Chinese/English switch.
 - Accepted version:
 - Non-blocking residual questions: audio source; font choice.
@@ -173,4 +178,5 @@ After acceptance, do not edit the original semantic content or acceptance eviden
 
 | Date | Version | Status | Change | Decision owner |
 | --- | --- | --- | --- | --- |
+| 2026-12-22 | v1 | Review | Added RQ-17 (NASB 1995 past the ESV limit) before acceptance, on the Founder's request | CEO |
 | 2026-12-22 | v1 | Review | Initial draft from the 2026-12-16 overhaul plan and the Founder's decisions | CEO |
