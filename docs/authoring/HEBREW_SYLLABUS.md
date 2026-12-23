@@ -93,6 +93,14 @@ Within each translation's limits: no complete book; ESV under half of any book; 
 
 Candidates for the remaining NASB budget, in order: further praise psalms (30, 40, 66, 92, 98, 107, 118, 138), then Gen 4, 18, 24, then Psalm 119 in its 22 alphabetic stanzas.
 
+## Long-term scope: the whole Old Testament (Founder, 2026-12-23)
+
+- 「如果有重要的部分，则用这1500节来。其他的可以用和合本来。」
+- The course may grow, after Genesis and Psalms, toward the whole Old Testament (about 23,000 verses).
+- The 1,500-verse English budget (ESV 500, NASB 1,000) is kept for the most important passages. Every other passage carries the Hebrew, the transliteration, our own word-by-word gloss and explanations (Chinese and English), and the 1919 和合本, with no published English translation.
+- Aramaic passages (Dan 2:4b–7:28, Ezra 4:8–6:18 and 7:12–26, Jer 10:11, two words in Gen 31:47) need their own short introduction when reached.
+- Before work beyond Genesis and Psalms starts, PRD-001 gets a v2 draft, because RQ-04 promises a published English translation on every study item.
+
 ## Grammar thread (to confirm unit by unit)
 
 Narrative prose first, poetry second, so the verb system is met in Genesis and reused in Psalms: the article, the conjunction ו, nouns, gender and number, the construct chain, prepositions and suffixes, the narrative past (wayyiqtol), perfect and imperfect, imperative and jussive, the seven stems, participles, then parallelism and the vocabulary of praise (הלל, ברך, ידה, שיר, זמר) in Part C.

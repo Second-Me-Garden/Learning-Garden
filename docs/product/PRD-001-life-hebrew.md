@@ -179,6 +179,7 @@ After acceptance, do not edit the original semantic content or acceptance eviden
 
 | Date | Version | Status | Change | Decision owner |
 | --- | --- | --- | --- | --- |
+| 2026-12-23 | v1 | Accepted | Addendum (no change to v1 requirements): long-term direction from the Founder, 「如果有重要的部分，则用这1500节来。其他的可以用和合本来」; whole-Old-Testament scope is recorded in `docs/authoring/HEBREW_SYLLABUS.md` and needs a v2 draft before work beyond Genesis and Psalms | Founder |
 | 2026-12-22 | v1 | Accepted | Addendum (no change to requirements): passage selection principle from the Founder, 「挑选重要的时间线来。主要是学习歌颂赞美主的部分。还有非常重要的部分」; the passage plan lives in `docs/authoring/HEBREW_SYLLABUS.md` | Founder |
 | 2026-12-22 | v1 | Accepted | Accepted by the Founder (「那行」, 23:57Z); RQ-17 budget raised to Lockman's 1,000 NASB verses, passages chosen by importance | Founder |
 | 2026-12-22 | v1 | Review | RQ-17 budget set to 500 NASB verses; later sources left to the Founder | CEO |
