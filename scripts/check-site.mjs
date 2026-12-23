@@ -2,13 +2,15 @@
 // Learning Garden site check: no deps. Fails (exit 1) on any broken local link or asset, a page whose path
 // matches no registered page type, any resource loaded from another host, a lesson or practical page that
 // breaks its skeleton (diagrams with paired captions, required sections, learning devices), and any page,
-// quiz key or setup key from the baseline (docs/authoring/SITE_BASELINE.txt) that has gone missing.
+// quiz key or setup key from the baseline (docs/authoring/SITE_BASELINE.txt) that has gone missing or is not yet
+// listed, and broken progress wiring (a quiz key on two pages, a data-phase id with no quiz).
 //   node scripts/check-site.mjs                    check the site
-//   node scripts/check-site.mjs --write-baseline   rewrite the baseline from the current tree (review the diff)
+//   node scripts/check-site.mjs --write-baseline   list new pages and keys in the baseline (review the diff)
+//     ... --write-baseline --allow-removals        also drop lines whose page or key was removed on purpose
 // The page rules live in checkPage() so scripts/check-site.test.mjs can feed it known-bad pages.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const BASELINE = path.join(root, 'docs', 'authoring', 'SITE_BASELINE.txt');
@@ -36,21 +38,54 @@ export function pageType(rel) {
   return null;
 }
 
-// Nothing may be loaded from another host (PRD-001 AC-10). Reading links (<a href>) are fine; anything the
-// browser fetches on its own is not: scripts, stylesheets, fonts, images, media, frames, CSS url() and
-// @import, and fetch, import(), XMLHttpRequest, EventSource, WebSocket, Worker or sendBeacon aimed at an
-// absolute URL.
-const REMOTE = String.raw`(?:https?:)?//`;
-const LOADING_TAGS = 'script|link|img|audio|video|source|track|iframe|embed|object|input|image|use';
-export function externalLoads(html) {
+// Nothing may be loaded from another host (PRD-001 AC-10). Reading links (<a href>, and <link rel> values
+// that load nothing, such as canonical) are fine; anything the browser fetches on its own is not: scripts,
+// stylesheets, fonts, images, media, frames, a <base> that moves every relative URL, CSS url(), image-set()
+// and @import, and script calls aimed at an absolute URL (fetch, import, importScripts, XMLHttpRequest,
+// EventSource, WebSocket, Worker, Audio, Image, .src =, sendBeacon, serviceWorker.register).
+// `kind` is 'html' (tags, inline CSS, <script> bodies; <pre> and <code> samples are skipped), 'css' or 'js'.
+const REMOTE = String.raw`(?:(?:https?|wss?):)?//`;
+const isRemote = v => new RegExp(`^\\s*${REMOTE}`, 'i').test(v);
+const LOADING_TAGS = new Set(['script', 'link', 'img', 'audio', 'video', 'source', 'track', 'iframe', 'embed', 'object', 'input', 'image', 'use', 'base', 'frame']);
+const URL_ATTRS = new Set(['src', 'href', 'data', 'poster', 'xlink:href', 'background']);
+const NON_LOADING_REL = /^(canonical|alternate|author|license|help|me|bookmark|external|nofollow|noopener|noreferrer|next|prev|search|tag)(\s|$)/i;
+
+function cssLoads(text, found) {
+  for (const m of text.matchAll(new RegExp(`url\\(\\s*["']?(${REMOTE}[^"')\\s]*)`, 'gi'))) found.push(`url(${m[1]})`);
+  for (const m of text.matchAll(new RegExp(`@import\\s+(?:url\\()?\\s*["']?(${REMOTE}[^"')\\s;]*)`, 'gi'))) found.push(`@import ${m[1]}`);
+  for (const m of text.matchAll(new RegExp(`image-set\\(([^)]*)\\)`, 'gi'))) {
+    for (const u of m[1].matchAll(new RegExp(`["'](${REMOTE}[^"']*)`, 'gi'))) found.push(`image-set(${u[1]})`);
+  }
+}
+function jsLoads(text, found) {
+  const Q = `["'\\x60]`, U = `(${REMOTE}[^"'\\x60]*)`;
+  const pats = [
+    [`\\b(fetch|import|importScripts|register|sendBeacon|new\\s+(?:EventSource|WebSocket|Worker|SharedWorker|Audio|Image))\\s*\\(\\s*${Q}${U}`, m => `${m[1].replace(/\s+/g, ' ')}(${m[2]})`],
+    [`\\.open\\s*\\(\\s*["'][A-Za-z]+["']\\s*,\\s*${Q}${U}`, m => `XMLHttpRequest.open(${m[1]})`],
+    [`\\bimport\\s+(?:[\\w*{}\\s,$]+\\s+from\\s+)?${Q}${U}`, m => `import ${m[1]}`],
+    [`\\.src\\s*=\\s*${Q}${U}`, m => `.src = ${m[1]}`],
+  ];
+  for (const [re, label] of pats) for (const m of text.matchAll(new RegExp(re, 'g'))) found.push(label(m));
+}
+export function externalLoads(text, kind = 'html') {
   const found = [];
-  const tag = new RegExp(`<(${LOADING_TAGS})\\b[^>]*?\\s(?:src|href|data|srcset|poster|xlink:href)\\s*=\\s*["']\\s*(${REMOTE}[^"']*)`, 'gi');
-  for (const m of html.matchAll(tag)) found.push(`<${m[1].toLowerCase()}> ${m[2]}`);
-  for (const m of html.matchAll(new RegExp(`url\\(\\s*["']?(${REMOTE}[^"')]*)`, 'gi'))) found.push(`url(${m[1]})`);
-  for (const m of html.matchAll(new RegExp(`@import\\s+(?:url\\()?\\s*["']?(${REMOTE}[^"')\\s;]*)`, 'gi'))) found.push(`@import ${m[1]}`);
-  for (const m of html.matchAll(new RegExp(`\\b(fetch|import|new\\s+(?:EventSource|WebSocket|Worker))\\s*\\(\\s*["'\\x60](${REMOTE}[^"'\\x60]*)`, 'g'))) found.push(`${m[1]}(${m[2]})`);
-  for (const m of html.matchAll(new RegExp(`\\.open\\s*\\(\\s*["'][A-Za-z]+["']\\s*,\\s*["'\\x60](${REMOTE}[^"'\\x60]*)`, 'g'))) found.push(`XMLHttpRequest.open(${m[1]})`);
-  for (const m of html.matchAll(new RegExp(`\\bsendBeacon\\s*\\(\\s*["'\\x60](${REMOTE}[^"'\\x60]*)`, 'g'))) found.push(`sendBeacon(${m[1]})`);
+  if (kind === 'css') { cssLoads(text, found); return found; }
+  if (kind === 'js') { jsLoads(text, found); return found; }
+  const html = text.replace(/<(pre|code)\b[\s\S]*?<\/\1>/gi, '');
+  for (const t of html.matchAll(/<([a-zA-Z][\w:-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g)) {
+    const name = t[1].toLowerCase();
+    const attrs = {};
+    for (const a of t[2].matchAll(/([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) attrs[a[1].toLowerCase()] = a[2] ?? a[3] ?? a[4];
+    if (attrs.style) cssLoads(attrs.style, found);
+    if (!LOADING_TAGS.has(name)) continue;
+    if (name === 'link' && attrs.rel && NON_LOADING_REL.test(attrs.rel.trim())) continue;
+    for (const [k, v] of Object.entries(attrs)) {
+      if (URL_ATTRS.has(k) && isRemote(v)) found.push(`<${name}> ${v.trim()}`);
+      if (k === 'srcset' || k === 'imagesrcset') for (const c of v.split(',')) if (isRemote(c)) found.push(`<${name}> ${c.trim().split(/\s+/)[0]}`);
+    }
+  }
+  for (const m of html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)) cssLoads(m[1], found);
+  for (const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) jsLoads(m[1], found);
   return found;
 }
 
@@ -184,8 +219,10 @@ export function checkPage(rel, html, exists) {
 }
 
 // What must never silently disappear: every page address, every quiz key (lg-quiz:<key> progress) and every
-// lab-setup key (lg-setup:<key>). Additions are fine; a removal or rename fails until the baseline is
-// rewritten on purpose with --write-baseline and the diff is reviewed (PRD-001 RQ-03, AC-01).
+// lab-setup key (lg-setup:<key>). The baseline lists them all. A line that disappears fails; so does a new
+// page or key that is not yet listed, so every page is protected from the PR that adds it. Run
+// --write-baseline to list additions; it refuses to drop lines unless --allow-removals is also given, so a
+// rename cannot quietly erase other losses in the same PR (PRD-001 RQ-03, AC-01).
 export function inventory(pagesHtml) {
   const lines = new Set();
   for (const [rel, html] of pagesHtml) {
@@ -195,9 +232,33 @@ export function inventory(pagesHtml) {
   }
   return [...lines].sort();
 }
+const baselineLines = text => text.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
 export function missingFromBaseline(baselineText, current) {
   const have = new Set(current);
-  return baselineText.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && !have.has(l));
+  return baselineLines(baselineText).filter(l => !have.has(l));
+}
+export function notInBaseline(baselineText, current) {
+  const listed = new Set(baselineLines(baselineText));
+  return current.filter(l => !listed.has(l));
+}
+
+// Progress wiring: a quiz key used on two pages would share one lg-quiz record, and a data-phase id (the
+// topic maps and the hub track read lg-quiz:<id> through it) that matches no quiz key never turns green.
+export function progressProblems(pagesHtml) {
+  const out = [];
+  const quizPages = new Map();
+  for (const [rel, html] of pagesHtml) {
+    for (const m of html.matchAll(/\bdata-quiz="([^"]+)"/g)) {
+      if (quizPages.has(m[1]) && quizPages.get(m[1]) !== rel) out.push(`${rel}: quiz key ${m[1]} is also used on ${quizPages.get(m[1])}`);
+      else quizPages.set(m[1], rel);
+    }
+  }
+  for (const [rel, html] of pagesHtml) {
+    for (const m of new Set([...html.matchAll(/\bdata-phase="([^"]+)"/g)].map(x => x[1]))) {
+      if (!quizPages.has(m)) out.push(`${rel}: data-phase="${m}" matches no quiz key`);
+    }
+  }
+  return out;
 }
 
 // Shared assets are fetched by every page, so they get the same no-other-host rule.
@@ -205,7 +266,8 @@ function assetProblems() {
   const out = [];
   for (const f of fs.readdirSync(path.join(root, 'assets'))) {
     if (!/\.(css|js)$/.test(f)) continue;
-    for (const ext of externalLoads(fs.readFileSync(path.join(root, 'assets', f), 'utf8'))) out.push(`assets/${f}: loads from another host: ${ext}`);
+    const kind = f.endsWith('.css') ? 'css' : 'js';
+    for (const ext of externalLoads(fs.readFileSync(path.join(root, 'assets', f), 'utf8'), kind)) out.push(`assets/${f}: loads from another host: ${ext}`);
   }
   return out;
 }
@@ -222,18 +284,30 @@ function main() {
     problems.push(...checkPage(rel, html, target => fs.existsSync(path.resolve(dir, target))));
   }
   problems.push(...assetProblems());
+  problems.push(...progressProblems(pagesHtml));
   const current = inventory(pagesHtml);
+  const rel = path.relative(root, BASELINE);
+  const text = fs.existsSync(BASELINE) ? fs.readFileSync(BASELINE, 'utf8') : '';
+  const gone = missingFromBaseline(text, current), added = notInBaseline(text, current);
   if (process.argv.includes('--write-baseline')) {
-    fs.writeFileSync(BASELINE, '# Written by `node scripts/check-site.mjs --write-baseline`. A line that disappears from the site fails the check.\n' + current.join('\n') + '\n');
-    console.log(`Wrote ${current.length} lines to ${path.relative(root, BASELINE)}.`);
-  } else if (!fs.existsSync(BASELINE)) {
-    problems.push(`${path.relative(root, BASELINE)} missing: run with --write-baseline`);
+    if (gone.length && !process.argv.includes('--allow-removals')) {
+      for (const l of gone) problems.push(`baseline: ${l} no longer exists (add --allow-removals to drop it on purpose)`);
+    } else {
+      fs.writeFileSync(BASELINE, '# Written by `node scripts/check-site.mjs --write-baseline`. A line that disappears from the site fails the check.\n' + current.join('\n') + '\n');
+      console.log(`Wrote ${current.length} lines to ${rel} (+${added.length} -${gone.length}).`);
+    }
+  } else if (!text) {
+    problems.push(`${rel} missing: run with --write-baseline`);
   } else {
-    for (const l of missingFromBaseline(fs.readFileSync(BASELINE, 'utf8'), current)) problems.push(`baseline: ${l} no longer exists`);
+    for (const l of gone) problems.push(`baseline: ${l} no longer exists`);
+    for (const l of added) problems.push(`baseline: ${l} is not listed yet (run --write-baseline and commit the file)`);
   }
   console.log(`Checked ${pages.length} pages.`);
   if (problems.length) { for (const p of problems) console.log('  ✗ ' + p); process.exit(1); }
   console.log('OK');
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) main();
+// Run main() only when this file is the entry point. Compare real paths: Node resolves symlinks for
+// import.meta.url but not for argv[1], so a path through a symlinked folder would otherwise skip the check
+// and exit 0 in silence.
+if (process.argv[1] && fs.realpathSync(fileURLToPath(import.meta.url)) === fs.realpathSync(process.argv[1])) main();
