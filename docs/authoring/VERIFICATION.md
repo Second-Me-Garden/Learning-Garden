@@ -9,9 +9,14 @@ never inside `topics/` or `assets/`.
 
 ## Before any pull request
 
-1. `node scripts/check-site.mjs` prints `OK`: links resolve, every diagram has paired captions whose length
+1. `node scripts/check-site.mjs` prints `OK`: links resolve, every page matches a registered page type,
+   nothing is loaded from another host (pages and `assets/`), every diagram has paired captions whose length
    matches its steps, every lesson has the three learning devices, zh-CN and en block counts agree, no
-   circled-digit glyph anywhere.
+   circled-digit glyph anywhere, and no page, quiz key or setup key listed in
+   `docs/authoring/SITE_BASELINE.txt` has disappeared. A deliberate removal or rename is made with
+   `node scripts/check-site.mjs --write-baseline` and the baseline diff is shown in the PR.
+   After changing the checker, `node --test scripts/check-site.test.mjs` must pass; a new rule gets a test
+   that breaks a real page to make it fire.
 2. `sh scripts/leak-scan.sh --against main <every changed lesson page>`: the visible Han count in English
    mode must not rise on any page (delta 0). Some Chinese is legitimate in English mode, so the comparison is
    against `main`, not against zero; the zh-CN control column must be large.

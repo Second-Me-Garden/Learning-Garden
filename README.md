@@ -30,7 +30,8 @@ assets/diagram.js             diagram stepper (play / step / reset, ← → spac
 assets/quiz.js                checkpoint quiz (localStorage only)
 topics/<topic>/index.html     phase map + roadmap diagram
 topics/<topic>/phase-N-*/     one page per phase
-scripts/check-site.mjs        link + diagram integrity check (node, no deps)
+scripts/check-site.mjs        site check: links, page types, no other hosts, skeletons, baseline (node, no deps)
+scripts/check-site.test.mjs   self-test for the site check (node --test)
 docs/agent/                   Shadow project memory
 ```
 
@@ -44,6 +45,7 @@ Check before committing (details and what to look for in `docs/authoring/VERIFIC
 
 ```
 node scripts/check-site.mjs                                   # structure, captions, devices, glyphs (CI runs this)
+node --test scripts/check-site.test.mjs                       # the checker's own tests (CI runs this)
 sh scripts/leak-scan.sh --against main <changed pages>        # no Chinese leaking into English mode
 sh scripts/render-diagram.sh <page> <0|1|2> all               # a diagram step by step, desktop and 390 px phone
 sh scripts/render-page.sh <page>                              # a whole page, light / dark / phone

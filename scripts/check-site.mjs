@@ -1,13 +1,17 @@
 #!/usr/bin/env node
-// Learning Garden site check: no deps. Fails (exit 1) on any broken local
-// link/asset, any phase page without exactly one svg[data-diagram] with
-// data-captions, or a phase page that does not load the stepper.
+// Learning Garden site check: no deps. Fails (exit 1) on any broken local link or asset, a page whose path
+// matches no registered page type, any resource loaded from another host, a lesson or practical page that
+// breaks its skeleton (diagrams with paired captions, required sections, learning devices), and any page,
+// quiz key or setup key from the baseline (docs/authoring/SITE_BASELINE.txt) that has gone missing.
+//   node scripts/check-site.mjs                    check the site
+//   node scripts/check-site.mjs --write-baseline   rewrite the baseline from the current tree (review the diff)
+// The page rules live in checkPage() so scripts/check-site.test.mjs can feed it known-bad pages.
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const problems = [];
+const BASELINE = path.join(root, 'docs', 'authoring', 'SITE_BASELINE.txt');
 
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -18,17 +22,51 @@ function walk(dir, out = []) {
   return out;
 }
 
-const pages = walk(root);
-for (const page of pages) {
-  const html = fs.readFileSync(page, 'utf8');
-  const rel = path.relative(root, page);
-  const dir = path.dirname(page);
+// Page types, by path relative to the repo root (forward slashes). A page that matches none fails: a new
+// kind of page needs its own entry here and its own rules, never a silent pass (PRD-001 RQ-08).
+export const PAGE_TYPES = [
+  ['hub', /^index\.html$/],
+  ['topic', /^topics\/[a-z0-9-]+\/index\.html$/],
+  ['lab-setup', /^topics\/[a-z0-9-]+\/lab-setup\/index\.html$/],
+  ['phase', /^topics\/[a-z0-9-]+\/phase-\d+-[a-z0-9-]+\/index\.html$/],
+  ['practical', /^topics\/[a-z0-9-]+\/practical-\d+-[a-z0-9-]+\/index\.html$/],
+];
+export function pageType(rel) {
+  for (const [name, re] of PAGE_TYPES) if (re.test(rel)) return name;
+  return null;
+}
+
+// Nothing may be loaded from another host (PRD-001 AC-10). Reading links (<a href>) are fine; anything the
+// browser fetches on its own is not: scripts, stylesheets, fonts, images, media, frames, CSS url() and
+// @import, and fetch, import(), XMLHttpRequest, EventSource, WebSocket, Worker or sendBeacon aimed at an
+// absolute URL.
+const REMOTE = String.raw`(?:https?:)?//`;
+const LOADING_TAGS = 'script|link|img|audio|video|source|track|iframe|embed|object|input|image|use';
+export function externalLoads(html) {
+  const found = [];
+  const tag = new RegExp(`<(${LOADING_TAGS})\\b[^>]*?\\s(?:src|href|data|srcset|poster|xlink:href)\\s*=\\s*["']\\s*(${REMOTE}[^"']*)`, 'gi');
+  for (const m of html.matchAll(tag)) found.push(`<${m[1].toLowerCase()}> ${m[2]}`);
+  for (const m of html.matchAll(new RegExp(`url\\(\\s*["']?(${REMOTE}[^"')]*)`, 'gi'))) found.push(`url(${m[1]})`);
+  for (const m of html.matchAll(new RegExp(`@import\\s+(?:url\\()?\\s*["']?(${REMOTE}[^"')\\s;]*)`, 'gi'))) found.push(`@import ${m[1]}`);
+  for (const m of html.matchAll(new RegExp(`\\b(fetch|import|new\\s+(?:EventSource|WebSocket|Worker))\\s*\\(\\s*["'\\x60](${REMOTE}[^"'\\x60]*)`, 'g'))) found.push(`${m[1]}(${m[2]})`);
+  for (const m of html.matchAll(new RegExp(`\\.open\\s*\\(\\s*["'][A-Za-z]+["']\\s*,\\s*["'\\x60](${REMOTE}[^"'\\x60]*)`, 'g'))) found.push(`XMLHttpRequest.open(${m[1]})`);
+  for (const m of html.matchAll(new RegExp(`\\bsendBeacon\\s*\\(\\s*["'\\x60](${REMOTE}[^"'\\x60]*)`, 'g'))) found.push(`sendBeacon(${m[1]})`);
+  return found;
+}
+
+// The rules for one page. `rel` uses forward slashes; `exists(target)` resolves a local href or src
+// against the page and says whether the file is there.
+export function checkPage(rel, html, exists) {
+  const problems = [];
+  const type = pageType(rel);
+  if (!type) problems.push(`${rel}: unknown page type (register it in PAGE_TYPES with its own rules)`);
+  for (const ext of externalLoads(html)) problems.push(`${rel}: loads from another host: ${ext}`);
 
   // local links and assets
   for (const m of html.matchAll(/\b(?:href|src)="([^"#?]+)[^"]*"/g)) {
     const target = m[1];
-    if (/^(https?:|mailto:|data:|javascript:)/.test(target)) continue;
-    if (!fs.existsSync(path.resolve(dir, target))) problems.push(`${rel}: missing ${target}`);
+    if (/^(https?:|mailto:|data:|javascript:|\/\/)/.test(target)) continue;
+    if (!exists(target)) problems.push(`${rel}: missing ${target}`);
   }
 
   if (!/<script src="[./]*assets\/theme\.js"><\/script>\s*(<script src="[./]*assets\/lang\.js"><\/script>\s*)?<\/head>/.test(html)) problems.push(`${rel}: assets/theme.js not loaded in <head>`);
@@ -38,7 +76,7 @@ for (const page of pages) {
   if (!/<link rel="icon" href="[./]*assets\/brand\/favicon\.svg"/.test(html)) problems.push(`${rel}: favicon link missing`);
 
   // phase pages
-  if (/\/(phase-\d+-[^/]+|lab-setup)\/index\.html$/.test(page)) {
+  if (type === 'phase' || type === 'lab-setup') {
     const diagrams = html.match(/<svg[^>]*\bdata-diagram\b/g) || [];
     if (diagrams.length < 1) problems.push(`${rel}: no svg[data-diagram]`);
     for (const d of html.matchAll(/<svg[^>]*\bdata-diagram\b[^>]*>/g)) {
@@ -92,7 +130,7 @@ for (const page of pages) {
   }
   // Practical stages (contract: "Practical stage pages"): a second track of project pages. They are not
   // lessons, so the lesson rules above do not apply; these are the mechanical parts of their own skeleton.
-  const practical = /\/practical-(\d+)-[^/]+\/index\.html$/.exec(page.split(path.sep).join('/'));
+  const practical = type === 'practical' && /\/practical-(\d+)-[^/]+\/index\.html$/.exec(rel);
   if (practical) {
     const n = practical[1];
     const diagrams = [...html.matchAll(/<svg[^>]*\bdata-diagram\b[^>]*>/g)];
@@ -142,8 +180,60 @@ for (const page of pages) {
       catch { problems.push(`${rel}: data-captions-en is not valid JSON`); }
     }
   }
+  return problems;
 }
 
-console.log(`Checked ${pages.length} pages.`);
-if (problems.length) { for (const p of problems) console.log('  ✗ ' + p); process.exit(1); }
-console.log('OK');
+// What must never silently disappear: every page address, every quiz key (lg-quiz:<key> progress) and every
+// lab-setup key (lg-setup:<key>). Additions are fine; a removal or rename fails until the baseline is
+// rewritten on purpose with --write-baseline and the diff is reviewed (PRD-001 RQ-03, AC-01).
+export function inventory(pagesHtml) {
+  const lines = new Set();
+  for (const [rel, html] of pagesHtml) {
+    lines.add(`page ${rel}`);
+    for (const m of html.matchAll(/\bdata-quiz="([^"]+)"/g)) lines.add(`quiz ${m[1]}`);
+    for (const m of html.matchAll(/\bdata-setup="([^"]+)"/g)) lines.add(`setup ${m[1]}`);
+  }
+  return [...lines].sort();
+}
+export function missingFromBaseline(baselineText, current) {
+  const have = new Set(current);
+  return baselineText.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && !have.has(l));
+}
+
+// Shared assets are fetched by every page, so they get the same no-other-host rule.
+function assetProblems() {
+  const out = [];
+  for (const f of fs.readdirSync(path.join(root, 'assets'))) {
+    if (!/\.(css|js)$/.test(f)) continue;
+    for (const ext of externalLoads(fs.readFileSync(path.join(root, 'assets', f), 'utf8'))) out.push(`assets/${f}: loads from another host: ${ext}`);
+  }
+  return out;
+}
+
+function main() {
+  const pages = walk(root);
+  const problems = [];
+  const pagesHtml = [];
+  for (const page of pages) {
+    const html = fs.readFileSync(page, 'utf8');
+    const rel = path.relative(root, page).split(path.sep).join('/');
+    const dir = path.dirname(page);
+    pagesHtml.push([rel, html]);
+    problems.push(...checkPage(rel, html, target => fs.existsSync(path.resolve(dir, target))));
+  }
+  problems.push(...assetProblems());
+  const current = inventory(pagesHtml);
+  if (process.argv.includes('--write-baseline')) {
+    fs.writeFileSync(BASELINE, '# Written by `node scripts/check-site.mjs --write-baseline`. A line that disappears from the site fails the check.\n' + current.join('\n') + '\n');
+    console.log(`Wrote ${current.length} lines to ${path.relative(root, BASELINE)}.`);
+  } else if (!fs.existsSync(BASELINE)) {
+    problems.push(`${path.relative(root, BASELINE)} missing: run with --write-baseline`);
+  } else {
+    for (const l of missingFromBaseline(fs.readFileSync(BASELINE, 'utf8'), current)) problems.push(`baseline: ${l} no longer exists`);
+  }
+  console.log(`Checked ${pages.length} pages.`);
+  if (problems.length) { for (const p of problems) console.log('  ✗ ' + p); process.exit(1); }
+  console.log('OK');
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) main();
