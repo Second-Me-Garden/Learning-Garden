@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkPage, pageType, externalLoads, inventory, missingFromBaseline, notInBaseline, progressProblems } from './check-site.mjs';
+import { checkPage, pageType, externalLoads, inventory, missingFromBaseline, notInBaseline, progressProblems, readTopicMap, topicMapProblems } from './check-site.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -180,6 +180,41 @@ test('progress wiring: shared quiz keys and orphan data-phase ids', () => {
   assert.deepEqual(progressProblems(ok), []);
   fires(progressProblems([...ok, ['t/p1.html', '<form data-quiz="t/phase-0"></form>']]), 'also used on');
   fires(progressProblems([...ok, ['t/index2.html', '<a data-phase="t/phase-9"></a>']]), 'matches no quiz key');
+});
+
+test('topic map: categories, cards, status and addresses', () => {
+  const src = read('assets/topics.js'), hub = read('index.html');
+  const pages = fs.readdirSync(path.join(root, 'topics')).map(d => `topics/${d}/index.html`);
+  const run = (mutMap = s => s, mutHub = h => h, p = pages) => topicMapProblems(readTopicMap(mutMap(src)), mutHub(hub), p);
+  assert.deepEqual(run(), []);
+  const map = [
+    ['no categories', s => once(s, 'categories: [', 'categoriesX: ['), 'no categories'],
+    ['category title', s => once(s, 'en: "Life"', 'en: ""'), 'category life needs'],
+    ['category twice', s => once(s, 'id: "life"', 'id: "tech"'), 'category id tech is used twice'],
+    ['unknown category', s => once(s, 'category: "life"', 'category: "lief"'), 'unknown category'],
+    ['topic twice', s => once(s, 'id: "ros2"', 'id: "quantum"'), 'topic id quantum is used twice'],
+    ['key twice', s => once(s, 'key: "ros2"', 'key: "qu"'), 'progress key qu is used twice'],
+    ['key missing', s => once(s, 'key: "he"', 'key: ""'), 'needs a progress key'],
+    ['category in address', s => once(s, 'path: "topics/hebrew/', 'path: "topics/life/hebrew/'), 'expected topics/hebrew/index.html'],
+    ['one language', s => once(s, 'en: "Biblical Hebrew"', 'en: ""'), 'title and line'],
+    ['status', s => once(s, 'status: "planned"', 'status: "soon"'), 'unknown status'],
+    ['ready without a page', s => once(s, 'status: "planned"', 'status: "ready"'), 'is ready but'],
+    ['relation', s => once(s, 'a: "quantum"', 'a: "quantun"'), 'relation names unknown topic'],
+  ];
+  for (const [label, mutate, part] of map) fires(run(mutate), part, label);
+  const page = [
+    ['section order', h => once(h, 'data-category="life"', 'data-category="other"'), 'do not match assets/topics.js'],
+    ['card outside', h => once(h, '</body>', '<article class="topic-card" data-topic-id="ros2"></article></body>'), 'outside a category section'],
+    ['unknown card', h => once(h, 'data-topic-id="hebrew"', 'data-topic-id="greek"'), 'card greek is not in'],
+    ['missing card', h => once(h, 'data-topic-id="hebrew"', 'data-topic-id="greek"'), '0 cards for topic hebrew'],
+    ['ready card without a link', h => h.replaceAll('href="topics/ros2/', 'href="topics/x/'), 'does not link its topic'],
+    ['planned card with a link', h => once(h, '<h3 id="t-he">', '<h3 id="t-he"><a href="topics/hebrew/index.html">x</a>'), 'links a planned topic'],
+    ['progress key', h => once(h, 'data-topic="ros2"', 'data-topic="ros"'), 'uses progress key ros,'],
+  ];
+  for (const [label, mutate, part] of page) fires(run(undefined, mutate), part, label);
+  fires(run(s => once(s, 'category: "life"', 'category: "tech"')), 'under life, expected tech', 'wrong section');
+  fires(run(undefined, undefined, [...pages, 'topics/hebrew/index.html']), 'is planned but', 'planned with a page');
+  fires(run(undefined, undefined, [...pages, 'topics/greek/index.html']), 'not in the topic map', 'page off the map');
 });
 
 test('the command runs and checks when reached through a symlinked folder', () => {

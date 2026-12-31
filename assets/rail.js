@@ -196,3 +196,18 @@
     build();
   });
 })();
+
+/* Remember the lesson last opened (lg-last), for the hub's "continue learning" line (assets/continue.js).
+ * Only this browser knows; nothing is sent anywhere. */
+(function () {
+  'use strict';
+  const m = /\/(topics\/[a-z0-9-]+\/[a-z0-9-]+)\/(?:index\.html)?$/.exec(location.pathname);
+  if (!m) return;
+  function title(l) {
+    const el = document.querySelector('header.top .crumb.current[lang="' + l + '"]') || document.querySelector('header.top .crumb.current');
+    return el ? el.textContent.trim() : '';
+  }
+  try {
+    localStorage.setItem('lg-last', JSON.stringify({ href: m[1] + '/index.html', title: { 'zh-CN': title('zh-CN'), en: title('en') }, at: Date.now() }));
+  } catch (_) {}
+})();

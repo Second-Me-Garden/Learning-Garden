@@ -28,6 +28,8 @@ index.html                    topic hub
 assets/style.css              tokens, light/dark, layout
 assets/diagram.js             diagram stepper (play / step / reset, ← → space)
 assets/quiz.js                checkpoint quiz (localStorage only)
+assets/topics.js              topic map: categories, topics, relations
+assets/continue.js            hub: "continue learning" (the lesson last opened, localStorage only)
 topics/<topic>/index.html     phase map + roadmap diagram
 topics/<topic>/phase-N-*/     one page per phase
 scripts/check-site.mjs        site check: links, page types, no other hosts, skeletons, baseline (node, no deps)

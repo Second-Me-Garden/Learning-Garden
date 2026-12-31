@@ -13,7 +13,8 @@ never inside `topics/` or `assets/`.
    nothing is loaded from another host (pages and `assets/`), every diagram has paired captions whose length
    matches its steps, every lesson has the three learning devices, zh-CN and en block counts agree, no
    circled-digit glyph anywhere, no quiz key is shared by two pages, every `data-phase` id on a topic page
-   matches a quiz key, and `docs/authoring/SITE_BASELINE.txt` lists exactly the pages, quiz keys and setup
+   matches a quiz key, `assets/topics.js` agrees with the pages and with the hub's category sections and
+   cards, and `docs/authoring/SITE_BASELINE.txt` lists exactly the pages, quiz keys and setup
    keys on the site: a line that disappears fails, and so does a new page or key that is not listed yet.
    A new page or key is listed with `node scripts/check-site.mjs --write-baseline`; that command refuses to
    drop a line, so a deliberate removal or rename also needs `--allow-removals`. The baseline diff is shown

@@ -3,13 +3,15 @@
 // matches no registered page type, any resource loaded from another host, a lesson or practical page that
 // breaks its skeleton (diagrams with paired captions, required sections, learning devices), and any page,
 // quiz key or setup key from the baseline (docs/authoring/SITE_BASELINE.txt) that has gone missing or is not yet
-// listed, and broken progress wiring (a quiz key on two pages, a data-phase id with no quiz).
+// listed, broken progress wiring (a quiz key on two pages, a data-phase id with no quiz), and a topic map
+// (assets/topics.js) that disagrees with the pages or with the hub's category sections and cards.
 //   node scripts/check-site.mjs                    check the site
 //   node scripts/check-site.mjs --write-baseline   list new pages and keys in the baseline (review the diff)
 //     ... --write-baseline --allow-removals        also drop lines whose page or key was removed on purpose
 // The page rules live in checkPage() so scripts/check-site.test.mjs can feed it known-bad pages.
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -261,6 +263,59 @@ export function progressProblems(pagesHtml) {
   return out;
 }
 
+// The topic map (assets/topics.js) against the pages and the hub (PRD-001 RQ-01, RQ-02). A category groups
+// topics on the hub and never appears in an address; every topic has one hub card, inside its category's
+// section; a ready topic is linked, a planned one is not and has no page yet.
+export function readTopicMap(text) {
+  const box = { window: {} };
+  vm.runInNewContext(text, box);
+  return box.window.LG_TOPICS;
+}
+export function topicMapProblems(map, hub, pages) {
+  const out = [], bad = m => out.push(`assets/topics.js: ${m}`);
+  const both = o => !!(o && o['zh-CN'] && o.en);
+  const have = new Set(pages);
+  const cats = map.categories || [], topics = map.topics || [];
+  const dup = xs => [...new Set(xs.filter((x, i) => xs.indexOf(x) !== i))];
+  if (!cats.length) bad('no categories');
+  for (const c of cats) if (!both(c.title)) bad(`category ${c.id} needs a zh-CN and an en title`);
+  for (const d of dup(cats.map(c => c.id))) bad(`category id ${d} is used twice`);
+  for (const d of dup(topics.map(t => t.id))) bad(`topic id ${d} is used twice`);
+  for (const d of dup(topics.map(t => t.key))) bad(`progress key ${d} is used twice`);
+  // Hub sections: category id -> its cards (topic id -> card html).
+  const sections = [...hub.matchAll(/<section class="category" data-category="([^"]+)"[^>]*>([\s\S]*?)<\/section>/g)]
+    .map(m => ({ id: m[1], cards: [...m[2].matchAll(/<article class="topic-card[^"]*"[^>]*data-topic-id="([^"]+)"[^>]*>([\s\S]*?)<\/article>/g)].map(c => ({ id: c[1], html: c[2] })) }));
+  if (sections.map(s => s.id).join() !== cats.map(c => c.id).join()) out.push(`index.html: category sections (${sections.map(s => s.id).join(', ')}) do not match assets/topics.js (${cats.map(c => c.id).join(', ')})`);
+  const inSections = sections.reduce((n, s) => n + s.cards.length, 0);
+  const allCards = (hub.match(/<article class="topic-card/g) || []).length;
+  if (inSections !== allCards) out.push(`index.html: ${allCards - inSections} topic card(s) outside a category section or without data-topic-id`);
+  for (const s of sections) for (const c of s.cards) if (!topics.some(t => t.id === c.id)) out.push(`index.html: card ${c.id} is not in assets/topics.js`);
+  for (const t of topics) {
+    if (!cats.some(c => c.id === t.category)) bad(`topic ${t.id} has unknown category "${t.category}"`);
+    if (!/^[a-z0-9]+$/.test(t.key || '')) bad(`topic ${t.id} needs a progress key`);
+    if (t.path !== `topics/${t.id}/index.html`) bad(`topic ${t.id} has path ${t.path}, expected topics/${t.id}/index.html`);
+    if (!both(t.title) || !both(t.line)) bad(`topic ${t.id} needs a zh-CN and an en title and line`);
+    if (t.status !== 'ready' && t.status !== 'planned') bad(`topic ${t.id} has unknown status "${t.status}"`);
+    if (t.status === 'ready' && !have.has(t.path)) bad(`topic ${t.id} is ready but ${t.path} does not exist`);
+    if (t.status === 'planned' && have.has(t.path)) bad(`topic ${t.id} is planned but ${t.path} exists`);
+    const cards = sections.flatMap(s => s.cards.filter(c => c.id === t.id).map(c => ({ ...c, cat: s.id })));
+    if (cards.length !== 1) { out.push(`index.html: ${cards.length} cards for topic ${t.id} (expected 1)`); continue; }
+    const card = cards[0];
+    if (card.cat !== t.category) out.push(`index.html: card ${t.id} is under ${card.cat}, expected ${t.category}`);
+    const linked = card.html.includes(`href="topics/${t.id}/`);
+    if (t.status === 'ready' && !linked) out.push(`index.html: card ${t.id} does not link its topic`);
+    if (t.status === 'planned' && linked) out.push(`index.html: card ${t.id} links a planned topic`);
+    const keys = new Set([...card.html.matchAll(/\bdata-topic="([^"]+)"/g)].map(m => m[1]).concat([...card.html.matchAll(/\bdata-phase="([^"/]+)\//g)].map(m => m[1])));
+    for (const k of keys) if (k !== t.key) out.push(`index.html: card ${t.id} uses progress key ${k}, expected ${t.key}`);
+  }
+  for (const p of pages) {
+    const m = /^topics\/([a-z0-9-]+)\/index\.html$/.exec(p);
+    if (m && !topics.some(t => t.id === m[1])) bad(`${p} is not in the topic map`);
+  }
+  for (const r of map.relations || []) for (const id of [r.a, r.b]) if (!topics.some(t => t.id === id)) bad(`relation names unknown topic ${id}`);
+  return out;
+}
+
 // Shared assets are fetched by every page, so they get the same no-other-host rule.
 function assetProblems() {
   const out = [];
@@ -285,6 +340,7 @@ function main() {
   }
   problems.push(...assetProblems());
   problems.push(...progressProblems(pagesHtml));
+  problems.push(...topicMapProblems(readTopicMap(fs.readFileSync(path.join(root, 'assets', 'topics.js'), 'utf8')), fs.readFileSync(path.join(root, 'index.html'), 'utf8'), pagesHtml.map(([r]) => r)));
   const current = inventory(pagesHtml);
   const rel = path.relative(root, BASELINE);
   const text = fs.existsSync(BASELINE) ? fs.readFileSync(BASELINE, 'utf8') : '';

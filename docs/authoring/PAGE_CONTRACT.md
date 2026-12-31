@@ -9,8 +9,8 @@ Every page is static HTML with inline SVG and CSS. No build step, no dependencie
 | `topics/<id>/index.html` | Overview: lede, reader note, roadmap diagram, lab-setup callout, phase list, related topics. |
 | `topics/<id>/lab-setup/index.html` | The lab environment page. The checker treats it as a lesson. |
 | `topics/<id>/phase-N-<slug>/index.html` | One lesson per phase, N from 0. |
-| `index.html` (hub) | One `article.topic-card[data-topic-id="<id>"]` per topic; the Primary edits this. |
-| `assets/topics.js` | The topic map: set `status: "ready"` when the topic ships. |
+| `index.html` (hub) | One `section.category[data-category="<category id>"]` per category, holding one `article.topic-card[data-topic-id="<id>"]` per topic, name in an `h3`; the Primary edits this. A planned topic's card (`.topic-card.planned`) has no link and a paired `p.status`. |
+| `assets/topics.js` | The topic map: categories (Tech, Life), and for each topic its category, progress key and status. A category never appears in a page address. Set `status: "ready"` when the topic ships. The checker compares this file with the pages and the hub. |
 
 Progress keys: the overview `section.setup[data-setup="<key>"]`, the phase list `li[data-phase="<key>/phase-N"]`, the hub track `data-topic="<key>"` and `circle.plot[data-phase="<key>/phase-N"]`, and each quiz `form.quiz[data-quiz="<key>/phase-N"]` all use the same short key (kernel topic: `kernel`; ROS 2: `ros2`).
 

@@ -1,27 +1,38 @@
 /* Learning Garden — the topic map. One place declares every topic and the relations
  * between them; assets/related.js renders "Related topics" on topic pages and hub cards
  * and symmetrises the graph, so a relation declared once appears on both ends.
+ * Categories group the topics on the hub (PRD-001 RQ-01). They are data only: a category never
+ * appears in a page address. `key` is the topic's short progress key (lg-quiz:<key>/phase-N).
+ * status: "ready" = published, "planned" = shown without a link until its overview page exists.
+ * scripts/check-site.mjs checks this file against the pages and the hub.
  * A plain script (not JSON) so it also works when the site is opened from a file. */
 window.LG_TOPICS = {
+  categories: [
+    { id: "tech", title: { "zh-CN": "技术", en: "Tech" } },
+    { id: "life", title: { "zh-CN": "生活", en: "Life" } }
+  ],
   topics: [
-    { id: "kernel-engineering", path: "topics/kernel-engineering/index.html", status: "ready",
+    { id: "kernel-engineering", category: "tech", key: "kernel", path: "topics/kernel-engineering/index.html", status: "ready",
       title: { "zh-CN": "Kernel Engineering", en: "Kernel Engineering" },
       line: { "zh-CN": "OS 内核：进程、内存、并发、驱动、调试、安全；Linux 为载体，XNU 对照，目标 Apple。", en: "The OS kernel: processes, memory, concurrency, drivers, debugging, security; Linux as the vehicle, XNU side by side, aimed at Apple." } },
-    { id: "ros2", path: "topics/ros2/index.html", status: "ready",
+    { id: "ros2", category: "tech", key: "ros2", path: "topics/ros2/index.html", status: "ready",
       title: { "zh-CN": "ROS 2", en: "ROS 2" },
       line: { "zh-CN": "机器人中间件：节点、话题、执行器、实时性；Gazebo 仿真实验。", en: "Robot middleware: nodes, topics, executors, real-time behaviour; labs in Gazebo." } },
-    { id: "parallel-programming", path: "topics/parallel-programming/index.html", status: "ready",
+    { id: "parallel-programming", category: "tech", key: "par", path: "topics/parallel-programming/index.html", status: "ready",
       title: { "zh-CN": "并行编程", en: "Parallel Programming" },
       line: { "zh-CN": "CPU 上的并行：线程、锁、内存模型、OpenMP、SIMD、性能测量。", en: "Parallelism on the CPU: threads, locks, memory models, OpenMP, SIMD, measurement." } },
-    { id: "gpu-cuda", path: "topics/gpu-cuda/index.html", status: "ready",
+    { id: "gpu-cuda", category: "tech", key: "gpu", path: "topics/gpu-cuda/index.html", status: "ready",
       title: { "zh-CN": "GPU 编程与 CUDA", en: "GPU Programming with CUDA" },
       line: { "zh-CN": "CUDA 执行模型、内存层次、GEMM、带宽与剖析；云端 GPU 实验，Metal 作本地对照。", en: "The CUDA execution model, memory hierarchy, GEMMs, bandwidth and profiling; labs on a cloud GPU, Metal as the local counterpart." } },
-    { id: "llm-inference-kernels", path: "topics/llm-inference-kernels/index.html", status: "ready",
+    { id: "llm-inference-kernels", category: "tech", key: "llm", path: "topics/llm-inference-kernels/index.html", status: "ready",
       title: { "zh-CN": "推理引擎与 GPU 内核（SGLang）", en: "LLM Inference Kernels (SGLang)" },
       line: { "zh-CN": "RadixAttention、prefill/decode、CUDA graphs、MoE、融合与量化如何对 GPU 内核提出要求，以及内核工程师从哪里切入。", en: "How RadixAttention, prefill/decode, CUDA graphs, MoE, fusion and quantization place requirements on GPU kernels, and where a kernel engineer plugs in." } },
-    { id: "quantum", path: "topics/quantum/index.html", status: "ready",
+    { id: "quantum", category: "tech", key: "qu", path: "topics/quantum/index.html", status: "ready",
       title: { "zh-CN": "量子：从 1900 年到今天", en: "Quantum: from 1900 to Today" },
-      line: { "zh-CN": "量子力学的来历与概念，第一次量子革命的技术，以及量子计算、通信、传感的真实进展；交互模拟 + Python 实验。", en: "Where quantum mechanics came from and what it says, the technologies of the first quantum revolution, and the real progress of quantum computing, communication and sensing; interactive simulations plus Python labs." } }
+      line: { "zh-CN": "量子力学的来历与概念，第一次量子革命的技术，以及量子计算、通信、传感的真实进展；交互模拟 + Python 实验。", en: "Where quantum mechanics came from and what it says, the technologies of the first quantum revolution, and the real progress of quantum computing, communication and sensing; interactive simulations plus Python labs." } },
+    { id: "hebrew", category: "life", key: "he", path: "topics/hebrew/index.html", status: "planned",
+      title: { "zh-CN": "圣经希伯来语", en: "Biblical Hebrew" },
+      line: { "zh-CN": "用希伯来原文读创世记与诗篇：字母、发音、语法，逐词对照，配和合本与英文译本。", en: "Read Genesis and the Psalms in the original Hebrew: letters, pronunciation and grammar, word by word, beside the Chinese Union Version and an English translation." } }
   ],
   relations: [
     { a: "quantum", b: "gpu-cuda",
