@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkPage, pageType, externalLoads, inventory, missingFromBaseline, notInBaseline, progressProblems, readTopicMap, topicMapProblems, hebrewProblems, quotationProblems, BOOK_VERSES } from './check-site.mjs';
+import { checkPage, pageType, externalLoads, inventory, missingFromBaseline, notInBaseline, progressProblems, readTopicMap, topicMapProblems, hebrewProblems, quotationProblems, BOOKS } from './check-site.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -227,6 +227,10 @@ test('Hebrew: only in leaf lang="he" dir="rtl" elements that hold nothing else',
     '<p>1. <span lang="he" dir="rtl">שָׁלוֹם</span> (peace)</p>',
     '<p dir="rtl" lang="he" class="v">בָּרָא אֱלֹהִים׃</p>',
     "<P LANG='he' DIR='rtl'>שלום&thinsp;&rlm;׀ תורה — …</P >",
+    '<p lang="he" dir="rtl">ל\u05B7\u034F\u05B4ם ש\u200Cל\u200Dם</p>',
+    "<script>if (a<b) {} // don't</script><p lang=\"he\" dir=\"rtl\">שלום</p><p>it's</p>",
+    '<p>\\u05D0 is written in text</p><script>const s = "<!--";</script>',
+    '<style>.a{flex-direction:row}</style>',
     '<p lang = "he" dir = "rtl">צ׳ רש״י עַל־פְּנֵי</p><p dir="ltr">x</p>',
     '<!-- שלום --><p lang="zh-CN">x</p><p lang="en" data-study>x</p><p lang="zh-CN" data-study>x</p>',
   ];
@@ -244,6 +248,11 @@ test('Hebrew: only in leaf lang="he" dir="rtl" elements that hold nothing else',
     ['<p>&#1513 x</p>', 'outside a lang="he"'],
     ['<script>const w = "\\u05E9";</script>', 'outside a lang="he"'],
     ['<style>p::before{content:"\\5E9"}</style>', 'outside a lang="he"'],
+    ['<style>p::before{content:"\\0005E9"}</style>', 'in a <style>'],
+    ['<style>p{direction:rtl}</style>', 'direction set in a <style>'],
+    ['<p style="/**/direction:rtl">x</p>', 'style attribute'],
+    ['<p style="unicode-bidi:plaintext">x</p>', 'style attribute'],
+    ['<script>a = "<!--"</script><p>שלום</p><script>b = "-->"</script>', 'outside a lang="he"'],
     ['<!-- a --!><p>שלום</p>', 'outside a lang="he"'],
     ['<p lang="en" lang="he" dir="rtl">שלום</p>', 'outside a lang="he"'],
     ['<table><td lang="he" dir="rtl">שלום</td></table>', 'span, p or div'],
@@ -271,21 +280,28 @@ test('Bible quotations: counted per edition, each with a verse and its notice', 
   fires(run(v(300, 'ESV') + ESV, v(201, 'ESV') + ESV).problems, 'ESV: 501 verses', 'across pages');
   fires(run(v(1001, 'NASB1995') + NASB).problems, 'NASB1995: 1001 verses');
   fires(run(v(1, 'ESV')).problems, 'without its notice');
+  fires(run("<script>if(a<b){} // don't</script>" + v(501, 'ESV') + ESV + "<p>it's</p>").problems, 'ESV: 501 verses', 'after a script');
+  fires(run('<script>a = "<!--"</script>' + v(501, 'ESV') + ESV + '<script>b = "-->"</script>').problems, 'ESV: 501 verses', 'comment marks in scripts');
+  assert.deepEqual(run(v(1, 'ESV') + '<div data-notice="ESV"><div>ESV</div>Crossway</div>').problems, []);
+  fires(run(v(1, 'ESV') + '<p data-notice="ESV" hidden>Crossway</p>').problems, 'without its notice', 'hidden notice');
+  fires(run(v(1, 'ESV') + '<p data-notice="ESV"><a title="Crossway">x</a></p>').problems, 'without its notice', 'title only');
+  fires(run('<p lang="en" data-study data-edition="ESV" data-ref="Gen 999:1">x</p>' + ESV).problems, 'no such verse');
+  fires(run(v(1, 'constructor')).problems, 'needs data-edition');
   fires(run(v(1, 'ESV') + '<p data-notice="ESV"></p>').problems, 'without its notice', 'empty notice');
   fires(run(v(1, 'ESV') + '<!--' + ESV + '-->').problems, 'without its notice', 'notice in a comment');
   fires(run(v(1, 'ESV') + ESV, v(1, 'ESV')).problems, 'p1: quotes the ESV', 'notice on another page');
-  fires(run(v(1, 'ESV', 'Ruth') + ESV).problems, 'BOOK_VERSES');
+  fires(run(v(1, 'ESV', 'Ruth') + ESV).problems, 'not in BOOKS');
   fires(run(v(1, 'KJV')).problems, 'needs data-edition');
   fires(run('<p lang="en" data-study>x</p>').problems, 'needs data-edition');
   fires(run(v(1, 'ESV').replace(' data-study', '') + ESV).problems, 'needs data-study');
   fires(run(v(1, 'ESV', 'Ps', 'zh-CN') + ESV).problems, 'needs lang="en"');
   fires(run('<p lang="en" data-study data-edition="ESV" data-ref="Gen 1:1-3">x</p>' + ESV).problems, 'one verse');
-  BOOK_VERSES.Tst = 4;
+  BOOKS.Tst = { verses: 4, chapters: 1 };
   try {
     assert.deepEqual(run(v(2, 'ESV', 'Tst') + ESV).problems, []);
     fires(run(v(3, 'ESV', 'Tst') + ESV).problems, '3 verses of Tst');
     fires(run(v(4, 'NASB1995', 'Tst') + NASB).problems, '4 verses of Tst');
-  } finally { delete BOOK_VERSES.Tst; }
+  } finally { delete BOOKS.Tst; }
 });
 
 test('the command runs and checks when reached through a symlinked folder', () => {
@@ -310,6 +326,14 @@ test('the baseline command: removals are refused unless allowed, additions must 
     };
     const base = path.join(dir, 'docs', 'authoring', 'SITE_BASELINE.txt');
     assert.equal(run().code, 0);
+    // The Bible quotation check is wired into the command: a missing notice fails it, a nearly spent budget warns.
+    const page = path.join(dir, PHASE), clean = fs.readFileSync(page, 'utf8');
+    const verses = n => '<p lang="en" data-study data-edition="ESV" data-ref="Ps 23:1">x</p>'.repeat(n);
+    fs.writeFileSync(page, once(clean, '</body>', verses(1) + '</body>'));
+    const bare = run(); assert.equal(bare.code, 1); assert.match(bare.out, /without its notice/);
+    fs.writeFileSync(page, once(clean, '</body>', verses(400) + '<p lang="zh-CN" data-study data-edition="CUV1919" data-ref="Ps 23:1">x</p>'.repeat(400) + '<p data-notice="ESV">Crossway</p></body>'));
+    const near = run(); assert.equal(near.code, 0, near.out); assert.match(near.out, /400 of 500/);
+    fs.writeFileSync(page, clean);
     // An unlisted addition fails until the baseline is rewritten.
     fs.writeFileSync(base, fs.readFileSync(base, 'utf8').replace(/^setup .*\n/m, ''));
     const added = run();

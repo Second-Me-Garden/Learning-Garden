@@ -99,9 +99,21 @@ const NAMED = { nbsp: '\u00A0', ensp: ' ', emsp: ' ', thinsp: ' ', hairsp: ' ', 
 const codePoint = (m, n) => n <= 0x10FFFF ? String.fromCodePoint(n) : m;
 const decodeRefs = s => s
   .replace(/&#(?:x([0-9a-f]+)|(\d+));?/gi, (m, h, d) => codePoint(m, h ? parseInt(h, 16) : Number(d)))
-  .replace(/&([a-z]+);/g, (m, n) => NAMED[n] ?? m)
-  .replace(/\\u(?:\{([0-9a-f]+)\}|([0-9a-f]{4}))/gi, (m, a, b) => codePoint(m, parseInt(a || b, 16)))   // JavaScript escapes
-  .replace(/\\0{0,2}(5[9a-f][0-9a-f]|fb[1-4][0-9a-f])\b/gi, (m, h) => codePoint(m, parseInt(h, 16)));    // CSS escapes
+  .replace(/&([a-z]+);/g, (m, n) => NAMED[n] ?? m);
+const decodeEscapes = s => s
+  .replace(/\\u(?:\{([0-9a-f]+)\}|([0-9a-f]{4}))/gi, (m, a, b) => codePoint(m, parseInt(a || b, 16)))        // JavaScript
+  .replace(/\\0{0,2}(0?5[9a-f][0-9a-f]|fb[1-4][0-9a-f])(?![0-9a-f])/gi, (m, h) => codePoint(m, parseInt(h, 16)));    // CSS
+// Splits a page into its markup (comments dropped, script and style elements emptied) and their contents, in one
+// pass from the left as a browser reads it: "<!--" or an apostrophe inside a script must not hide what follows.
+export function splitPage(html) {
+  const code = [];
+  const markup = html.replace(/<!--[\s\S]*?--!?>|(<(script|style)\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)(<\/\2\s*>)/gi, (m, open, tag, body, close) => {
+    if (!open) return '';
+    code.push([tag.toLowerCase(), body]);
+    return open + close;
+  });
+  return { markup, code };
+}
 function attributes(src) {
   const out = {};
   for (const m of src.matchAll(/([^\s=>"'\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
@@ -112,14 +124,18 @@ function attributes(src) {
 }
 export function hebrewProblems(rel, html) {
   const out = [];
-  const text = decodeRefs(html.replace(/<!--[\s\S]*?--!?>/g, ''));
+  const { markup, code } = splitPage(html), text = decodeRefs(markup);
+  for (const [tag, body] of code) {
+    if (HEBREW.test(decodeEscapes(body))) out.push(`${rel}: Hebrew outside a lang="he" element: in a <${tag}>`);
+    if (tag === 'style' && /(^|[^\w-])(direction|unicode-bidi)\s*:/i.test(body.replace(/\/\*[\s\S]*?\*\//g, ''))) out.push(`${rel}: text direction set in a <style>`);
+  }
   let rest = '', at = 0;
   for (const m of text.matchAll(/<([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g)) {
     if (m.index < at) continue;   // inside a Hebrew element already read
     const a = attributes(m[2]), tag = m[1].toLowerCase(), he = (a.lang || '').toLowerCase() === 'he', dir = (a.dir || '').toLowerCase();
     if (he && dir !== 'rtl') out.push(`${rel}: lang="he" without dir="rtl": ${m[0]}`);
     if (!he && 'dir' in a && dir !== 'ltr') out.push(`${rel}: dir="${dir}" outside a lang="he" element: ${m[0]}`);
-    if (/(^|[;\s])(direction|unicode-bidi)\s*:/i.test(a.style || '')) out.push(`${rel}: text direction set in a style attribute: ${m[0]}`);
+    if (/(^|[;\s])(direction|unicode-bidi)\s*:/i.test((a.style || '').replace(/\/\*[\s\S]*?\*\//g, ''))) out.push(`${rel}: text direction set in a style attribute: ${m[0]}`);
     if ('data-study' in a && !/^(zh-CN|en)$/.test(a.lang || '')) out.push(`${rel}: data-study needs lang="zh-CN" or lang="en": ${m[0]}`);
     if (!he) continue;
     if (!/^(span|p|div)$/.test(tag)) out.push(`${rel}: lang="he" belongs on a span, p or div, not <${tag}>`);
@@ -145,25 +161,38 @@ export const EDITIONS = {
   NASB1995: { lang: 'en', limit: 1000, warn: 900, bookShare: 1, notice: /Lockman/ },
   CUV1919: { lang: 'zh-CN' },   // public domain: no limit, no notice
 };
-// Verses per book, English numbering. A quotation from a book that is not here fails until its total is added.
-export const BOOK_VERSES = { Gen: 1533, Ps: 2461 };
+// Verses and chapters per book, English numbering. A quotation from a book that is not here fails until it is added.
+export const BOOKS = { Gen: { verses: 1533, chapters: 50 }, Ps: { verses: 2461, chapters: 150 } };
+const LONGEST_CHAPTER = 176;   // Psalm 119
+// The visible text of the element opening at `at` (nested elements of the same name included); '' when hidden.
+function elementText(html, at, tag, a) {
+  if ('hidden' in a || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style || '')) return '';
+  let depth = 0;
+  for (const m of html.slice(at).matchAll(new RegExp(`<(/?)${tag}\\b(?:[^>"']|"[^"]*"|'[^']*')*>`, 'gi'))) {
+    depth += m[1] ? -1 : 1;
+    if (!depth) return html.slice(at, at + m.index).replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, ' ');
+  }
+  return '';
+}
 export function quotationProblems(pagesHtml) {
   const problems = [], warnings = [], total = {}, books = {};
   for (const [rel, raw] of pagesHtml) {
-    const html = raw.replace(/<!--[\s\S]*?--!?>/g, ''), used = new Set(), notices = {};
+    const html = splitPage(raw).markup, used = new Set(), notices = {};
     for (const m of html.matchAll(/<([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g)) {
       const a = attributes(m[2]);
-      if ('data-notice' in a) notices[a['data-notice']] = html.slice(m.index, html.indexOf(`</${m[1]}>`, m.index));
+      if ('data-notice' in a) notices[a['data-notice']] = (notices[a['data-notice']] || '') + elementText(html, m.index, m[1], a);
       if (!('data-study' in a) && !('data-edition' in a) && !('data-ref' in a)) continue;
       const name = a['data-edition'], ed = Object.hasOwn(EDITIONS, name ?? '') ? EDITIONS[name] : null, ref = /^([1-3]?[A-Z][a-z]+) (\d+):(\d+)$/.exec(a['data-ref'] || '');
       if (!('data-study' in a)) problems.push(`${rel}: a quoted verse needs data-study: ${m[0]}`);
       if (!ed) { problems.push(`${rel}: a quoted verse needs data-edition (${Object.keys(EDITIONS).join(', ')}): ${m[0]}`); continue; }
       if (a.lang !== ed.lang) problems.push(`${rel}: ${name} text needs lang="${ed.lang}": ${m[0]}`);
       if (!ref) { problems.push(`${rel}: a quoted verse needs data-ref naming one verse, like "Gen 1:1": ${m[0]}`); continue; }
+      const book = Object.hasOwn(BOOKS, ref[1]) ? BOOKS[ref[1]] : null;
+      if (!book) { problems.push(`${rel}: ${ref[1]} is not in BOOKS yet`); continue; }
+      if (+ref[2] < 1 || +ref[2] > book.chapters || +ref[3] < 1 || +ref[3] > LONGEST_CHAPTER) problems.push(`${rel}: no such verse: ${ref[0]}`);
       if (!ed.limit) continue;
       used.add(name);
       total[name] = (total[name] || 0) + 1;
-      if (!BOOK_VERSES[ref[1]]) problems.push(`${rel}: ${ref[1]} has no verse total in BOOK_VERSES`);
       ((books[name] ??= {})[ref[1]] ??= new Set()).add(`${ref[2]}:${ref[3]}`);
     }
     for (const name of used) if (!EDITIONS[name].notice.test(notices[name] || '')) problems.push(`${rel}: quotes the ${name} without its notice (data-notice="${name}")`);
@@ -173,7 +202,7 @@ export function quotationProblems(pagesHtml) {
     if (n > ed.limit) problems.push(`${name}: ${n} verses quoted, the limit is ${ed.limit}`);
     else if (n >= ed.warn) warnings.push(`${name}: ${n} of ${ed.limit} verses used; tell the Founder`);
     for (const [book, set] of Object.entries(books[name] || {})) {
-      const max = BOOK_VERSES[book] * ed.bookShare;
+      const max = BOOKS[book].verses * ed.bookShare;
       if (ed.bookShare < 1 ? set.size > max : set.size >= max) problems.push(`${name}: ${set.size} verses of ${book}, more than its terms allow`);
     }
   }

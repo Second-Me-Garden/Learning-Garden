@@ -135,6 +135,10 @@
         if (leaving) { clearTimeout(leaving); leaving = null; document.body.classList.remove('leaving'); }
         // morph in from wherever the bar actually is right now
         header.style.setProperty('--top-from', Math.min(header.getBoundingClientRect().top, 12) + 'px');
+        // The spacer takes exactly the room the header leaves, its margin included, so the page does not move
+        // and a heading just jumped to stays clear of the pill. Measured now, because the title may have wrapped
+        // since the page loaded, and set before the class, so no layout in between shifts the scroll position.
+        document.documentElement.style.setProperty('--top-h', (header.offsetHeight + parseFloat(getComputedStyle(header).marginBottom)) + 'px');
         document.body.classList.add('scrolled');
       } else if (on && y < HIDE) {
         on = false;

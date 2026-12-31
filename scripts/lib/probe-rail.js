@@ -9,7 +9,8 @@
 //           heading is still on screen (top within [-4, viewport height)), in which case it stays marked.
 // Writes LGPROBE lines into <pre id="lgprobe"> for --dump-dom.
 (function () {
-  setTimeout(function () {
+  // After load, so the deferred rail.js has run however busy the machine is.
+  window.addEventListener('load', function () { setTimeout(function () {
     var out = [];
     var links = Array.from(document.querySelectorAll('.rail-toc a'));
     if (!links.length) { out.push('LGPROBE no-rail innerWidth=' + innerWidth); finish(); return; }
@@ -75,5 +76,5 @@
       var p = document.createElement('pre'); p.id = 'lgprobe'; p.textContent = out.join('\n'); document.body.appendChild(p);
     }
     step();
-  }, 900);
+  }, 900); });
 })();

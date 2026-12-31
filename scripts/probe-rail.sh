@@ -5,8 +5,10 @@
 # the previous section stays marked; after a click, scrolling to the page end marks the last section unless
 # the clicked heading is still on screen. Run it after any change to rail.js, style.css or the lesson header.
 #
-# Usage: sh scripts/probe-rail.sh [<page>...]      (default: every lesson and lab-setup page)
-# Output: .renders/rail-probe.txt (one line per case) and a summary line; exit 1 when any case mismatches.
+# Usage: sh scripts/probe-rail.sh [<page>...]      (default: every lesson, practical and lab-setup page)
+# Output: .renders/rail-probe.txt (one line per case) and a summary line; exit 1 when any case mismatches, when
+# a page gave no result in a language, or when a lesson or practical stage had no rail.
+# A run that was cut off prints no summary line: read the exit code, and do not pipe it away.
 set -eu
 . "$(dirname "$0")/lib/browser.sh"
 ROOT=$(lg_root); CH=$(lg_browser); WORK=$(lg_work)/rail
@@ -14,7 +16,7 @@ rm -rf "$WORK"; mkdir -p "$WORK"; lg_link_assets "$WORK" "$ROOT"
 cp "$ROOT/scripts/lib/probe-rail.js" "$WORK/probe.js"
 OUTF="$(lg_work)/rail-probe.txt"; : > "$OUTF"
 if [ $# -eq 0 ]; then
-  set -- $(cd "$ROOT" && ls topics/*/phase-*/index.html topics/*/lab-setup/index.html 2>/dev/null)
+  set -- $(cd "$ROOT" && ls topics/*/phase-*/index.html topics/*/practical-*/index.html topics/*/lab-setup/index.html 2>/dev/null)
 fi
 for rel in "$@"; do
   rel=${rel#"$ROOT"/}
@@ -25,10 +27,16 @@ for rel in "$@"; do
     copy="$dir/probe-$lang.html"
     lg_seed "$src" "$copy" "$lang" light -e "s#</body>#<script src=\"${up}probe.js\"></script></body>#"
     dom=$("$CH" --headless=new --disable-gpu --no-sandbox --hide-scrollbars --force-prefers-reduced-motion --window-size=1600,1000 --virtual-time-budget=30000 --dump-dom "file://$copy" 2>/dev/null || true)
+    case "$dom" in
+      *LGPROBE\ no-rail*) case "$rel" in */lab-setup/*) ;; *) echo "$rel $lang LGPROBE MISSING lesson without a rail" >> "$OUTF" ;; esac ;;
+      *'id="lgprobe"'*) ;;
+      *) echo "$rel $lang LGPROBE MISSING no result" >> "$OUTF" ;;
+    esac
     printf '%s' "$dom" | grep -o 'LGPROBE [^<]*' | sed "s#^#$rel $lang #" >> "$OUTF" || true
   done
 done
 ok=$(grep -c 'LGPROBE ok' "$OUTF" || true); mm=$(grep -c 'LGPROBE MISMATCH' "$OUTF" || true)
 sk=$(grep -c 'LGPROBE skip' "$OUTF" || true); nr=$(grep -c 'LGPROBE no-rail' "$OUTF" || true)
-printf 'rail probe: ok=%s mismatch=%s skip=%s no-rail=%s  (%s)\n' "$ok" "$mm" "$sk" "$nr" "$OUTF"
-[ "$mm" -eq 0 ] && [ "$ok" -gt 0 ]
+ms=$(grep -c 'LGPROBE MISSING' "$OUTF" || true)
+printf 'rail probe: pages=%s ok=%s mismatch=%s missing=%s skip=%s no-rail=%s  (%s)\n' "$#" "$ok" "$mm" "$ms" "$sk" "$nr" "$OUTF"
+[ "$mm" -eq 0 ] && [ "$ms" -eq 0 ] && [ "$ok" -gt 0 ]
