@@ -8,7 +8,9 @@
 //   language-/width-on-the-way-out  no half-way height is stored, and the content is at once where it stays
 //   width-change-docked           a window narrowed from 1000 to 700 px keeps the text being read in view
 //   rotate-docked (body.hub only) a phone turned round (844 by 390 to 390 by 844) does too, after a language switch
-//   turn-while-scrolling, scroll-after-turn (body.hub only)  putting the text back never undoes the reader's own scroll
+//   drag-narrower (body.hub only) many small width changes in a row do not add up
+//   turn-while-scrolling, scroll-after-turn, end-then-turn, top-then-turn, home-key-then-turn (body.hub only)
+//                                 putting the text back never undoes or stops the reader's own scroll
 //   way-in-still-plays            no inline animation or measuring class is left behind
 // Run it after any change to headerDock or to the header's styles or markup. Needs Node 22 (built-in WebSocket) and
 // the browser that scripts/lib/browser.sh finds.
@@ -21,11 +23,11 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 4;
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 8;
 const work = join(ROOT, '.renders'), page = join(work, 'header-fixture.html');
 mkdirSync(work, { recursive: true });
 writeFileSync(page, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="../assets/style.css"><script src="../assets/theme.js"></script><script src="../assets/lang.js"></script></head><body><script>if (location.search === '?hub') document.body.className = 'hub';</script><div class="wrap">
+<link rel="stylesheet" href="../assets/style.css"><script src="../assets/theme.js"></script><script src="../assets/lang.js"></script></head><body><script>if (location.search === '?hub') document.body.className = 'hub'; addEventListener('resize', () => { const f = window.onTurn; window.onTurn = null; if (f) f(); });</script><div class="wrap">
 <header class="top"><a class="brand" href="#"><span class="mark" aria-hidden="true"><img src="../assets/brand/symbol.svg" alt=""></span><span class="wordmark">Learning Garden</span></a>
 <a class="crumb" href="#">Topic</a><span class="crumb current" lang="zh-CN">Short</span><span class="crumb current" lang="en">A long lesson title that needs a second line on every phone, and on a desktop window too when it goes on and on like this one does, to its end</span>
 <span class="spacer"></span><button class="lang" type="button">EN</button><button class="theme" type="button">o</button></header><h1>Fixture</h1><div class="plain">
@@ -116,6 +118,11 @@ async function probe(cdp, W) {
     const before = await js('T.textAt() - scrollY'); await size(...to); await sleep(600);
     r = { moved: Math.round(Math.abs(await js('T.textAt() - scrollY') - before)) }; result(r.moved <= (W === 390 ? 20 : 120), name, r);
     if (W === 390) {
+      await size(1000, 700); await sleep(400); await js('T.go(T.textAt() - 90)'); await sleep(500);
+      const start = await js('T.textAt() - scrollY');
+      for (let w = 980; w >= 400; w -= 20) { await size(w, 700); await js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))'); }
+      await sleep(500);
+      r = { moved: Math.round(Math.abs(await js('T.textAt() - scrollY') - start)) }; result(r.moved <= 20, 'drag-narrower', r);
       // Scroll on from a place that was noted, one step a frame, and turn the phone without a pause.
       const steps = n => js(`(async () => { for (let i = 0; i < ${n}; i++) { scrollBy({ top: 100, behavior: 'instant' }); await new Promise(requestAnimationFrame); } return scrollY; })()`);
       await size(...from); await sleep(400); await js('T.go(900)'); await sleep(500);
@@ -124,6 +131,18 @@ async function probe(cdp, W) {
       await size(...from); await sleep(400); await js('T.go(1500)'); await sleep(500); await size(...to);
       at = await steps(5); await sleep(500);
       r = { scrolledTo: at, after: await js('scrollY') }; result(Math.abs(r.after - at) <= 20, 'scroll-after-turn', r);
+      // A jump in the very frame of the turn, before the page could note the new place (onTurn runs before the page's own listener).
+      for (const [name, y] of [['end-then-turn', 1e6], ['top-then-turn', 0]]) {
+        await size(...from); await sleep(400); await js('T.go(1500)'); await sleep(500);
+        await js(`window.onTurn = () => { T.go(${y}); T.asked = scrollY; }, 0`); await size(...to); await sleep(500);
+        r = await js('({ asked: T.asked, y: scrollY })'); result(Math.abs(r.y - r.asked) <= (y ? 300 : 1), name, r);
+      }
+      // Chrome may stop its own smooth scroll when the window turns, so look at what the page's script does.
+      await size(...from); await sleep(400); await js('T.go(1500)'); await sleep(500);
+      await js('window.pushes = 0, window.realScrollBy = window.realScrollBy || window.scrollBy, window.scrollBy = function () { pushes++; return realScrollBy.apply(window, arguments); }, 0');
+      for (const type of ['rawKeyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 });
+      await size(...to); await sleep(100);
+      r = { pushes: await js('pushes'), y: await js('scrollY') }; await sleep(600); result(r.pushes === 0, 'home-key-then-turn', r);
     }
     await js('T.go(0)'); await sleep(700);
   }
