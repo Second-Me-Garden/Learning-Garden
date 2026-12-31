@@ -232,13 +232,13 @@
       if (hub) root.style.overflowAnchor = 'none';
       const mine = turn = { owed: owed + measure(true), y: window.scrollY };
       known = mine.y;   // cut off already, perhaps: its scroll event is still to come
-      const from = performance.now();
-      let frames = 0, drawn = 0;
+      let from = performance.now(), frames = 0, drawn = 0;
       requestAnimationFrame(function wait() {
         if (turn !== mine) return;
-        if (!hub && ++drawn <= 2) mine.y = window.scrollY;
-        const still = Math.abs(window.scrollY - mine.y) <= 1;
         const now = performance.now();
+        // The time at rest counts from there: a scroll may have ended in these two frames.
+        if (!hub && ++drawn <= 2 && Math.abs(window.scrollY - mine.y) > 1) { mine.y = window.scrollY; from = now; frames = 0; }
+        const still = Math.abs(window.scrollY - mine.y) <= 1;
         if (still && (++frames < FRAMES || now - from < STILL || now - asked < SMOOTH)) { requestAnimationFrame(wait); return; }
         turn = null;
         if (still && on) {
