@@ -112,7 +112,7 @@ The checker enforces the first three and the `data-study` attribute's language, 
 One element per verse, never a range: `<p lang="en" data-study data-edition="ESV" data-ref="Ps 23:1">…</p>`.
 
 - `data-edition` is `ESV`, `NASB1995` (both `lang="en"`) or `CUV1919` (`lang="zh-CN"`). `data-ref` uses the verse numbers of that edition, not the Hebrew ones.
-- Every page quoting the ESV or the NASB carries that edition's notice in an element with `data-notice="ESV"` or `data-notice="NASB1995"`. Copy the wording from the publisher's permissions page when the first unit is written; the checker only looks for the publisher's name.
+- Every page quoting the ESV or the NASB carries that edition's notice in an element with `data-notice="ESV"` or `data-notice="NASB1995"`, visible in both languages (no `lang`, or a zh-CN and an en one). Copy the wording from the publisher's permissions page when the first unit is written; the checker only looks for the publisher's name.
 - The checker counts every showing across the site, repeats included: ESV at most 500 (it warns from 400) and at most half of a book, NASB at most 1,000 and never a whole book. A new book needs an entry in `BOOKS`. The publishers' limits on the share of the whole work are not counted; the reviewer checks them, and also looks for what the checker cannot see: a quotation without these attributes, several verses in one element, a verse number past the end of its chapter, or a notice hidden by the stylesheet.
 - It reads page HTML only. If verses are ever drawn from a data script, they must be counted there first.
 

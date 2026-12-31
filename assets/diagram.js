@@ -130,15 +130,29 @@
       if (!next) return header.offsetHeight;
       return next.getBoundingClientRect().top - parseFloat(getComputedStyle(next).marginTop) - spacer.getBoundingClientRect().top;
     }
-    function measure() {
-      const docked = on;
-      if (docked) document.body.classList.remove('scrolled');   // a turned phone: measure the header at its new width
-      document.documentElement.style.removeProperty('--rest-h');
+    // Records the resting header. The caller has the header in the page flow; "measuring" ends the size transitions,
+    // which would otherwise be read halfway.
+    function readRest() {
+      const root = document.documentElement.style;
+      document.body.classList.add('measuring');
+      root.removeProperty('--rest-h');
       const h = header.offsetHeight, top = spacer.getBoundingClientRect().top + window.scrollY;
-      document.documentElement.style.setProperty('--top-h', room() + 'px');
-      document.documentElement.style.setProperty('--rest-h', h + 'px');
+      root.setProperty('--top-h', room() + 'px');
+      root.setProperty('--rest-h', h + 'px');
       SHOW = top + h / 2 + GAP; HIDE = top + h / 2 - GAP;
-      if (docked) document.body.classList.add('scrolled');
+      document.body.classList.remove('measuring');
+    }
+    let width = window.innerWidth;
+    function measure() {
+      width = window.innerWidth;
+      if (!on) { readRest(); return; }
+      // Docked: put the header back for the reading, then dock it again without playing the way in.
+      header.style.animation = 'none';
+      document.body.classList.remove('scrolled');
+      readRest();
+      document.body.classList.add('scrolled', 'measuring');
+      void header.offsetHeight;
+      document.body.classList.remove('measuring');
     }
     function update() {
       const y = window.scrollY;
@@ -150,8 +164,8 @@
         // The spacer takes exactly the room the header leaves, so the page does not move
         // and a heading just jumped to stays clear of the pill. Measured now, because the title may have wrapped
         // since the page loaded, and set before the class, so no layout in between shifts the scroll position.
-        document.documentElement.style.setProperty('--top-h', room() + 'px');
-        document.documentElement.style.setProperty('--rest-h', header.offsetHeight + 'px');
+        readRest();
+        header.style.animation = '';
         document.body.classList.add('scrolled');
       } else if (on && y < HIDE) {
         on = false;
@@ -159,6 +173,7 @@
         // pill is (relative to the header's own slot) and rides up with the page
         const dy = header.getBoundingClientRect().top - spacer.getBoundingClientRect().top;
         header.style.setProperty('--dy', dy + 'px');
+        header.style.animation = '';
         document.body.classList.remove('scrolled');
         if (!reduce) {
           document.body.classList.add('leaving');
@@ -169,7 +184,9 @@
     }
     function onScroll() { update(); }
     measure();
-    window.addEventListener('resize', measure);
+    // Only the width changes the header; a phone's address bar changes the height all the time.
+    window.addEventListener('resize', () => { if (window.innerWidth !== width) measure(); });
+    document.addEventListener('lg-lang', measure);
     window.addEventListener('scroll', onScroll, { passive: true });
     update();
   }

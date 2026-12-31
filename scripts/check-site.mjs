@@ -107,7 +107,7 @@ const decodeEscapes = s => s
 // pass from the left as a browser reads it: "<!--" or an apostrophe inside a script must not hide what follows.
 export function splitPage(html) {
   const code = [];
-  const markup = html.replace(/<!--(?:-?>|[\s\S]*?--!?>)|<title\b[^>]*>[\s\S]*?<\/title\s*>|(<(script|style)\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)(<\/\2\s*>)|<[a-z](?:[^>"']|"[^"]*"|'[^']*')*>/gi, (m, open, tag, body, close) => {
+  const markup = html.replace(/<!--(?:-?>|[\s\S]*?--!?>)|<(?:title\b[^>]*>[\s\S]*?<\/title|textarea\b[^>]*>[\s\S]*?<\/textarea)\s*>|(<(script|style)\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)(<\/\2\s*>)|<[a-z](?:[^>"']|"[^"]*"|'[^']*')*>/gi, (m, open, tag, body, close) => {
     if (!open) return m.startsWith('<!--') ? '' : m;   // a title or an ordinary tag stays: "<!--" in it is text
     code.push([tag.toLowerCase(), body]);
     return open + close;
@@ -175,25 +175,30 @@ function elementEnd(html, at, tag) {
   }
   return html.length;
 }
-// The markup without what a reader never sees: templates, and elements hidden by attribute or inline style.
-function visibleMarkup(html) {
+// The markup without what a reader of one language never sees: the other language, templates and the like, and
+// elements hidden by attribute or inline style.
+function visibleMarkup(html, otherLang) {
   let out = '', at = 0;
   for (const m of html.matchAll(TAGS)) {
     if (m.index < at || m[1]) continue;
     const a = attributes(m[3]);
-    if (m[2].toLowerCase() !== 'template' && !('hidden' in a) && !/display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style || '')) continue;
+    const other = a.lang === otherLang && !('data-study' in a) && m[2].toLowerCase() !== 'html';
+    if (!other && !/^(template|title|textarea|noscript)$/i.test(m[2]) && !('hidden' in a) && !/display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style || '')) continue;
     out += html.slice(at, m.index);
-    at = /^(input|img|br|hr|link|meta)$/i.test(m[2]) ? m.index + m[0].length : elementEnd(html, m.index, m[2]);
+    at = /^(input|img|br|hr|link|meta|wbr)$/i.test(m[2]) || m[3].endsWith('/') ? m.index + m[0].length : elementEnd(html, m.index, m[2]);
   }
   return out + html.slice(at);
 }
 export function quotationProblems(pagesHtml) {
   const problems = [], warnings = [], total = {}, books = {};
   for (const [rel, raw] of pagesHtml) {
-    const html = splitPage(raw).markup, seen = visibleMarkup(html), used = new Set(), notices = {};
-    for (const m of seen.matchAll(TAGS)) {
-      const name = m[1] ? undefined : attributes(m[3])['data-notice'];
-      if (name !== undefined) notices[name] = (notices[name] || '') + seen.slice(m.index, elementEnd(seen, m.index, m[2])).replace(TAGS, ' ');
+    const html = splitPage(raw).markup, used = new Set(), notices = { 'zh-CN': {}, en: {} };
+    for (const [mode, other] of [['zh-CN', 'en'], ['en', 'zh-CN']]) {
+      const seen = visibleMarkup(html, other);
+      for (const m of seen.matchAll(TAGS)) {
+        const name = m[1] ? undefined : attributes(m[3])['data-notice'];
+        if (name !== undefined) notices[mode][name] = (notices[mode][name] || '') + seen.slice(m.index, elementEnd(seen, m.index, m[2])).replace(TAGS, ' ');
+      }
     }
     for (const m of html.matchAll(/<([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g)) {
       const a = attributes(m[2]);
@@ -211,7 +216,7 @@ export function quotationProblems(pagesHtml) {
       total[name] = (total[name] || 0) + 1;
       ((books[name] ??= {})[ref[1]] ??= new Set()).add(`${ref[2]}:${ref[3]}`);
     }
-    for (const name of used) if (!EDITIONS[name].notice.test(notices[name] || '')) problems.push(`${rel}: quotes the ${name} without its notice (data-notice="${name}")`);
+    for (const name of used) for (const mode of ['zh-CN', 'en']) if (!EDITIONS[name].notice.test(notices[mode][name] || '')) problems.push(`${rel}: quotes the ${name} without its notice in ${mode} (data-notice="${name}")`);
   }
   for (const [name, n] of Object.entries(total)) {
     const ed = EDITIONS[name];

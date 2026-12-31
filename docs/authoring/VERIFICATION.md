@@ -13,7 +13,8 @@ never inside `topics/` or `assets/`.
    nothing is loaded from another host (pages and `assets/`), every diagram has paired captions whose length
    matches its steps, every lesson has the three learning devices, zh-CN and en block counts agree, no
    circled-digit glyph anywhere, no quiz key is shared by two pages, every `data-phase` id on a topic page
-   matches a quiz key, `assets/topics.js` agrees with the pages and with the hub's category sections and
+   matches a quiz key, Hebrew and quoted Bible verses follow the contract (verse limits and notices included),
+   `assets/topics.js` agrees with the pages and with the hub's category sections and
    cards, and `docs/authoring/SITE_BASELINE.txt` lists exactly the pages, quiz keys and setup
    keys on the site: a line that disappears fails, and so does a new page or key that is not listed yet.
    A new page or key is listed with `node scripts/check-site.mjs --write-baseline`; that command refuses to
@@ -35,7 +36,10 @@ never inside `topics/` or `assets/`.
    - the caption names exactly the parts that are lit, numbers in the caption match the drawing, and the
      English caption says what the Chinese one says.
 4. After a stylesheet, header or hub change: `sh scripts/render-page.sh <page>` on one lesson per topic and
-   the hub, light and dark and the 390 px phone layout, and read them.
+   the hub, light and dark and the 390 px phone layout, and read them. No script here covers these, so check them
+   in a phone-sized window, in both languages: no page is wider than the screen; a link in the section list lands
+   its heading below the docked header; the header's buttons stay on screen; and nothing moves or replays when only
+   the window's height changes, as when a phone's address bar hides.
 5. After a change to `assets/rail.js`, `style.css` or the lesson header: `sh scripts/probe-rail.sh` must end
    with exit code 0, `mismatch=0` and `missing=0`. All pages take a few minutes; to split them, pass page paths
    and give each part its own copy of the repository, and keep each part's exit code (a pipe hides it).

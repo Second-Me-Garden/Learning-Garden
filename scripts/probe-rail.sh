@@ -8,6 +8,7 @@
 # Usage: sh scripts/probe-rail.sh [<page>...]      (default: every lesson, practical and lab-setup page)
 # Output: .renders/rail-probe.txt (one line per case) and a summary line; exit 1 when any case mismatches, when
 # a page gave no result in a language, or when a lesson or practical stage had no rail.
+# Lab-setup pages have no rail by design; they are only counted (no-rail), nothing is probed there.
 # A run that was cut off prints no summary line: read the exit code, and do not pipe it away.
 set -eu
 . "$(dirname "$0")/lib/browser.sh"
