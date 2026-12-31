@@ -19,6 +19,8 @@
 //                                 a phone turned the moment a scroll ends, the way back to the top right after a
 //                                 turn, a line that appears above the text, a very wide window (2560 px) made narrow,
 //                                 a zoom key (Ctrl and +) with the new width right after it, and a tablet turned as a scroll ends
+//   lesson-*                      on a real lesson, at three depths: a window dragged narrower and wider in small steps from rest,
+//                                 and narrower right after a scroll; and nothing moves a page that scrolls on after a turn
 // Run it after any change to headerDock or to the header's styles or markup. Needs Node 22 (built-in WebSocket) and
 // the browser that scripts/lib/browser.sh finds.
 //
@@ -30,7 +32,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 10 + 14;
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 10 + 14 + 4;
 const work = join(ROOT, '.renders'), page = join(work, 'header-fixture.html');
 mkdirSync(work, { recursive: true });
 writeFileSync(page, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -219,6 +221,30 @@ async function probeHub(cdp) {
   for (const [name, all] of Object.entries(worst)) { const ok = all.length === 4 && all.every(d => Math.abs(d) <= (name === 'hub-top-after-turn' ? 1 : 60)); ok ? passed++ : failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}  ${JSON.stringify({ moved: all })}`); }
 }
 
+// A lesson is long: were the browser's own correction off during a drag, the text would be thousands of pixels away.
+async function probeLesson(cdp) {
+  const js = async expression => { const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
+  const size = (width, height) => cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  await size(1200, 800); await cdp('Page.navigate', { url: pathToFileURL(join(ROOT, 'topics/quantum/phase-4-atoms-spin/index.html')).href });
+  for (let i = 0; !await js('document.readyState === "complete" && !!document.querySelector("header.top .lang") && !document.body.classList.contains("hub")'); i++) { if (i > 300) throw new Error('lesson: loading never happened'); await sleep(10); }
+  await js('document.fonts.ready.then(() => 1)');
+  // Without this script the text moves too, by up to 79 px, as the title in the header wraps.
+  const all = { 'lesson-drag-narrower': [], 'lesson-drag-wider': [], 'lesson-drag-after-scroll': [], 'lesson-scrolls-on': [] };
+  const hold = async part => { await js(`(() => { const p = [...document.querySelectorAll('.wrap p')].filter(e => e.getClientRects().length && !e.closest('details, header, .rail, .page-toc')); window.held = p[Math.floor(${part} * p.length)]; scrollTo({ top: held.getBoundingClientRect().top + scrollY - 110, behavior: 'instant' }); })()`); await sleep(700); await js('window.heldAt = held.getBoundingClientRect().top, 0'); };
+  const drag = async (from, to, name) => { const s = Math.sign(to - from) * 25; for (let w = from + s; w !== to + s; w += s) { await size(w, 800); await sleep(30); } await sleep(700); all[name].push(Math.round(await js('held.getBoundingClientRect().top - heldAt'))); };
+  for (const part of [0.3, 0.5, 0.7]) {
+    await size(1200, 800); await sleep(200); await hold(part); await drag(1200, 700, 'lesson-drag-narrower');
+    await hold(part); await drag(700, 1200, 'lesson-drag-wider');
+    await hold(part); await js(`(async () => { for (let i = 0; i < 3; i++) { scrollBy({ top: 5, behavior: 'instant' }); await new Promise(requestAnimationFrame); } heldAt = held.getBoundingClientRect().top; })()`); await drag(1200, 700, 'lesson-drag-after-scroll');
+    // The header gets taller here, so there is something to put back; not while the page moves on by itself.
+    await size(844, 390); await sleep(300); await hold(part);
+    await js(`window.pushed = 0, window.realBy = window.realBy || window.scrollBy, window.scrollBy = function () { pushed++; return realBy.apply(window, arguments); }, scrollTo({ top: scrollY + 5, behavior: 'instant' }), new Promise(requestAnimationFrame).then(() => 0)`);
+    await js(`window.turnedOnce = new Promise(done => addEventListener('resize', () => { let i = 0; pushed = 0; (function f() { scrollTo({ top: scrollY + 6, behavior: 'instant' }); if (++i < 45) requestAnimationFrame(f); else { window.scrollBy = realBy; done(pushed); } })(); }, { once: true })), 0`);
+    await size(390, 844); all['lesson-scrolls-on'].push(await js('turnedOnce')); await sleep(300);
+  }
+  for (const [name, v] of Object.entries(all)) { const ok = v.length === 3 && v.every(d => Math.abs(d) <= (name === 'lesson-scrolls-on' ? 0 : 100)); ok ? passed++ : failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}  ${JSON.stringify({ moved: v })}`); }
+}
+
 let close = () => chrome.kill();
 try {
   const cdp = await connect();
@@ -226,6 +252,7 @@ try {
   await cdp('Page.enable');
   for (const W of WIDTHS) await probe(cdp, W);
   await probeHub(cdp);
+  await probeLesson(cdp);
 } catch (e) { failed++; console.log(`FAIL ${e.message}`); }
 close(); setTimeout(() => chrome.kill('SIGKILL'), 5000).unref(); await ended;
 // The browser's helper processes may still be writing for a moment; a leftover temporary folder is no test failure.

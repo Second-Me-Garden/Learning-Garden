@@ -202,6 +202,7 @@
     // Only the width changes the header; a phone's address bar changes the height all the time.
     window.addEventListener('resize', () => {
       if (window.innerWidth === width) return;
+      turned = performance.now();
       const y = window.scrollY, end = document.documentElement.scrollHeight - window.innerHeight;
       // Elsewhere than noted: the reader jumped in this very frame. Not so when a shorter page cut the position off: that
       // leaves it at the end, or near it when the page has grown again since, for a width can pass without an event.
@@ -212,35 +213,31 @@
       if (hub) hold();
     });
 
-    // The width changed just after the reader scrolled or pressed a key. Moving the page now, by this script or by the
-    // browser's own correction, would stop a smooth scroll half-way. So measure, wait, and put the text
+    // The width changed just after the reader scrolled or pressed a key. Moving the page now would stop a smooth scroll
+    // half-way. So measure, wait, and put the text
     // back only if the page stood still, that is if the scrolling was over. A smooth scroll can start late after a key,
     // and pauses at the turn for some frames (3, measured), which are long on a busy machine: so count frames and time,
     // and allow a key's or the wheel's scroll its full length (230 ms, measured).
     const FRAMES = 6, STILL = 150, SMOOTH = 500;
-    let turn = null, last = -1000, asked = -1000;   // when the page last scrolled, and when the reader last asked it to
+    // On the hub the browser's own correction is off meanwhile. Other pages depend on it, at every step of a dragged window,
+    // so there it stays on: it moves the page in the first frame or two, and that is neither the reader nor a scroll.
+    let turn = null, turned = -1000, last = -1000, asked = -1000;   // when the page last scrolled, and when the reader last asked it to
     // Time alone will not do: on a slow phone the new layout alone takes longer. So count the frames drawn since, too.
     let busy = 0;
     function stir() { if (!busy) requestAnimationFrame(tick); busy = FRAMES; }
     function tick() { if (--busy) requestAnimationFrame(tick); }
     function scrolling() { const now = performance.now(); return busy > 0 || now - last < STILL || now - asked < SMOOTH; }
-    // The new layout is shorter and the browser cut the position off at its end: that is no scrolling.
-    function cut() {
-      const y = window.scrollY, end = document.documentElement.scrollHeight - window.innerHeight;
-      if (!turn || y >= turn.y - 1 || y < end - 1) return false;
-      turn.y = known = y;
-      return true;
-    }
     function settle() {
-      const root = document.documentElement, owed = turn && Math.abs(window.scrollY - turn.y) <= 1 ? turn.owed : 0;
-      root.style.overflowAnchor = 'none';
+      const root = document.documentElement, owed = turn && (!hub || Math.abs(window.scrollY - turn.y) <= 1) ? turn.owed : 0;
+      if (hub) root.style.overflowAnchor = 'none';
       const mine = turn = { owed: owed + measure(true), y: window.scrollY };
       known = mine.y;   // cut off already, perhaps: its scroll event is still to come
       const from = performance.now();
-      let frames = 0;
+      let frames = 0, drawn = 0;
       requestAnimationFrame(function wait() {
         if (turn !== mine) return;
-        const still = Math.abs(window.scrollY - mine.y) <= 1 || cut();
+        if (!hub && ++drawn <= 2) mine.y = window.scrollY;
+        const still = Math.abs(window.scrollY - mine.y) <= 1;
         const now = performance.now();
         if (still && (++frames < FRAMES || now - from < STILL || now - asked < SMOOTH)) { requestAnimationFrame(wait); return; }
         turn = null;
@@ -291,7 +288,8 @@
       requestAnimationFrame(() => { if (Math.abs(window.scrollY - known) <= 1) restore(); });   // once more, for text that settled late
     }
     window.addEventListener('scroll', () => {
-      if (Math.abs(window.scrollY - known) <= 1 || window.innerWidth !== width || cut()) return;   // this script's own, or a new width's
+      if (Math.abs(window.scrollY - known) <= 1 || window.innerWidth !== width) return;   // this script's own, or a new width's
+      if (!hub && performance.now() - turned < 100) { known = window.scrollY; return; }   // the browser's correction, see settle
       last = performance.now();
       stir();
       if (hub) { update(); note(); }   // docked or not is settled first
