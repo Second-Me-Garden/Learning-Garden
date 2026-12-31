@@ -146,18 +146,14 @@
       SHOW = top + h / 2 + GAP; HIDE = top + h / 2 - GAP;
       document.body.classList.remove('measuring');
     }
-    // Docked and still scrolling: a new height now would stop a smooth scroll half-way or shift where it ends, so
-    // measure when it has stopped, or when the header undocks.
-    let late = null;
-    function measureLater() { clearTimeout(late); late = setTimeout(() => { if (scrolling()) measureLater(); else measure(); }, 160); }
     let width = window.innerWidth, known = 0;   // known: where this script last left or noted the scroll position
-    function measure() {
+    // Returns how far the text being read moved with the header's new height. moving: leave that to the caller.
+    function measure(moving) {
       width = window.innerWidth;
-      clearTimeout(late); late = null;
       // Half-way through the way out the header has no size worth reading, and the page would sit on the old one:
       // end it here, at rest.
       if (leaving) { clearTimeout(leaving); leaving = null; document.body.classList.remove('leaving'); }
-      if (!on) { readRest(); return; }
+      if (!on) { readRest(); return 0; }
       // Docked: put the header back for the reading, then dock it again without playing the way in.
       // The browser gives up its own scroll anchoring over this, so keep what is being read in place by hand.
       const next = follower(), root = document.documentElement, was = next && next.getBoundingClientRect().top, anchor = root.style.overflowAnchor;
@@ -169,8 +165,9 @@
       void header.offsetHeight;
       document.body.classList.remove('measuring');
       const moved = next ? next.getBoundingClientRect().top - was : 0;
-      if (Math.abs(moved) > 0.5 && window.scrollY > 1) { window.scrollBy({ top: moved, behavior: 'instant' }); known = window.scrollY; }
+      if (!moving && Math.abs(moved) > 0.5 && window.scrollY > 1) { window.scrollBy({ top: moved, behavior: 'instant' }); known = window.scrollY; }
       root.style.overflowAnchor = anchor;
+      return moved;
     }
     function update() {
       const y = window.scrollY;
@@ -193,13 +190,6 @@
         header.style.setProperty('--dy', dy + 'px');
         header.style.animation = '';
         document.body.classList.remove('scrolled');
-        if (late) {
-          clearTimeout(late); late = null;
-          const style = document.documentElement.style, anchor = style.overflowAnchor;
-          style.overflowAnchor = 'none';
-          readRest();
-          style.overflowAnchor = anchor;
-        }
         if (!reduce) {
           document.body.classList.add('leaving');
           if (leaving) clearTimeout(leaving);
@@ -213,18 +203,43 @@
     window.addEventListener('resize', () => {
       if (window.innerWidth === width) return;
       const y = window.scrollY, end = document.documentElement.scrollHeight - window.innerHeight;
-      // Elsewhere than noted: the reader jumped in this very frame. Not so when a shorter page cut the position off
-      // (a script's jump to the end of a page that shrinks in this frame looks the same; no page here does that).
-      if (Math.abs(y - known) > 1 && !(y < known && y >= end - 1)) keep([]);
-      if (on && scrolling()) { width = window.innerWidth; measureLater(); return; }
+      // Elsewhere than noted: the reader jumped in this very frame. Not so when a shorter page cut the position off: that
+      // leaves it at the end, or near it when the page has grown again since, for a width can pass without an event.
+      // (A script's jump to the end of a page that shrinks in this frame looks the same; no page here does that.)
+      if (Math.abs(y - known) > 1 && !(y < known && y > end - window.innerHeight / 2)) keep([]);
+      if (on && (scrolling() || turn)) { settle(); return; }
       measure();
       if (hub) hold();
     });
 
+    // The width changed just after the reader scrolled or pressed a key. Moving the page now, by this script or by the
+    // browser's own correction, would stop a smooth scroll half-way. So measure, wait three frames, and put the text
+    // back only if the page stood still, that is if the scrolling was over (and not still to come, after a key).
+    let turn = null, last = -1000, asked = -1000;   // when the page last scrolled, and when the reader last asked it to
+    function scrolling() { return performance.now() - Math.max(last, asked) < 150; }
+    function settle() {
+      const root = document.documentElement, owed = turn && Math.abs(window.scrollY - turn.y) <= 1 ? turn.owed : 0;
+      root.style.overflowAnchor = 'none';
+      const mine = turn = { owed: owed + measure(true), y: window.scrollY };
+      let frames = 3;
+      requestAnimationFrame(function wait() {
+        if (turn !== mine) return;
+        const still = Math.abs(window.scrollY - mine.y) <= 1;
+        if (still && --frames > 0) { requestAnimationFrame(wait); return; }
+        turn = null;
+        if (still && asked > last) { if (hub) note(); }
+        else if (still && on) {
+          if (places.length) hold();
+          else if (Math.abs(mine.owed) > 0.5 && window.scrollY > 1) { window.scrollBy({ top: mine.owed, behavior: 'instant' }); known = window.scrollY; }
+        }
+        root.style.overflowAnchor = places.length ? 'none' : '';
+      });
+    }
+
     // Hub only: keep the place when the width changes (a phone turned round). Browsers do this themselves, but Chrome
     // gives up as soon as the padding or maximum width around the text changes, as a card's does on a phone, and the
     // cards' heights differ between the two layouts. Other pages leave it to the browser, as they always have.
-    // After each scroll, note what is at the reading line and how far down it the line is; put that back afterwards.
+    // At each scroll, note what is at the reading line and how far down it the line is; put that back afterwards.
     const hub = document.body.classList.contains('hub');
     const LINE = 100, BLOCKS = 'p,li,h1,h2,h3,h4,pre,tr,figcaption,summary,dt,dd,svg';
     let places = [], noting = null;
@@ -233,13 +248,13 @@
     function keep(list) { places = list; document.documentElement.style.overflowAnchor = list.length ? 'none' : ''; }
     function note() {
       const found = [];
-      last = -1000;   // the scrolling is over
       keep([]);
       known = window.scrollY;
       if (!on) return;   // at the top there is nothing to keep
+      const area = header.parentElement.getBoundingClientRect();
       for (let y = LINE; y <= LINE + 200 && found.length < 3; y += 20) {
         // The middle first, then the left column: in two columns the middle is the gap between them.
-        const el = [0.5, 0.28].map(x => document.elementFromPoint(window.innerWidth * x, y)).map(hit => hit && hit.closest(BLOCKS)).find(Boolean);
+        const el = [0.5, 0.25].map(x => document.elementFromPoint(area.left + area.width * x, y)).map(hit => hit && hit.closest(BLOCKS)).find(Boolean);
         if (!el || el.closest('header.top, .rail') || found.some(p => p.el === el)) continue;
         const b = el.getBoundingClientRect();
         found.push({ el, y, part: b.height ? (y - b.top) / b.height : 0 });
@@ -259,16 +274,20 @@
       restore();
       requestAnimationFrame(() => { if (Math.abs(window.scrollY - known) <= 1) restore(); });   // once more, for text that settled late
     }
-    // The text moved otherwise: the old place is void at once, or turning a phone while it still scrolls would jump back.
-    function moved() { keep([]); clearTimeout(noting); noting = setTimeout(note, 100); }
-    let last = -1000;   // when the reader last scrolled or began to
-    function scrolling() { return performance.now() - last < 150; }
-    function reader() { last = performance.now(); if (hub) moved(); }
-    window.addEventListener('scroll', () => { if (Math.abs(window.scrollY - known) > 1) reader(); }, { passive: true });
-    for (const type of ['keydown', 'wheel', 'touchmove']) window.addEventListener(type, reader, { passive: true });   // the scroll event comes a frame later
-    if (hub) for (const type of ['click', 'lg-lang']) document.addEventListener(type, moved);   // these can move the text without a scroll
+    window.addEventListener('scroll', () => {
+      if (Math.abs(window.scrollY - known) <= 1 || window.innerWidth !== width) return;   // this script's own, or a new width's
+      last = performance.now();
+      if (hub) { update(); note(); }   // docked or not is settled first
+    }, { passive: true });
+    for (const type of ['keydown', 'wheel', 'touchmove']) window.addEventListener(type, () => { asked = performance.now(); }, { passive: true });   // the scroll event comes a frame later
+    // Something above grew or shrank by itself, such as the "continue" line on coming back from a lesson.
+    if (hub && window.ResizeObserver) new ResizeObserver(() => {
+      if (places.length && window.innerWidth === width && !turn && !scrolling()) restore();
+    }).observe(document.body);
+    // These can move the text without a scroll: the old place is void at once.
+    if (hub) for (const type of ['click', 'lg-lang']) document.addEventListener(type, () => { keep([]); clearTimeout(noting); noting = setTimeout(note, 100); });
     // Docked, two frames later: the browser first settles the scroll position for the other language's text.
-    document.addEventListener('lg-lang', () => { if (on) requestAnimationFrame(() => requestAnimationFrame(measure)); else measure(); });
+    document.addEventListener('lg-lang', () => { if (on) requestAnimationFrame(() => requestAnimationFrame(() => measure())); else measure(); });
     window.addEventListener('scroll', onScroll, { passive: true });
     update();
   }

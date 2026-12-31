@@ -13,7 +13,10 @@
 //                                 putting the text back never undoes or stops the reader's own scroll
 //   way-in-still-plays            no inline animation or measuring class is left behind
 //   hub-*                         on the real home page, at four depths: a window dragged narrower, then wider again after a
-//                                 pause; two columns turned to one and back (1180 by 820 and 820 by 1180)
+//                                 pause, from one column and from two; two columns turned to one and back (1180 by 820 and 820 by 1180);
+//                                 and widths that pass without a resize event of their own, where the page is cut shorter;
+//                                 a phone turned the moment a scroll ends, the way back to the top right after a
+//                                 turn, a line that appears above the text, and a very wide window (2560 px) made narrow
 // Run it after any change to headerDock or to the header's styles or markup. Needs Node 22 (built-in WebSocket) and
 // the browser that scripts/lib/browser.sh finds.
 //
@@ -25,7 +28,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 8 + 4;
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 8 + 11;
 const work = join(ROOT, '.renders'), page = join(work, 'header-fixture.html');
 mkdirSync(work, { recursive: true });
 writeFileSync(page, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -156,27 +159,49 @@ async function probe(cdp, W) {
 async function probeHub(cdp) {
   const js = async expression => { const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
   const size = (width, height) => cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-  const worst = { 'hub-drag-narrower': [], 'hub-drag-wider': [], 'hub-two-columns-to-one': [], 'hub-one-column-to-two': [] };
+  const worst = { 'hub-drag-narrower': [], 'hub-drag-wider': [], 'hub-drag-out-of-two-columns': [], 'hub-drag-into-two-columns': [], 'hub-widths-without-event': [], 'hub-two-columns-to-one': [], 'hub-one-column-to-two': [], 'hub-turn-at-scroll-end': [], 'hub-top-after-turn': [], 'hub-line-appears': [], 'hub-very-wide': [] };
   const read = async (part, x) => {   // go there and take hold of the text at the reading line
-    await js(`scrollTo({ top: ${part} * (document.documentElement.scrollHeight - innerHeight), behavior: 'instant' })`); await sleep(500);
+    await js(`scrollTo({ top: ${part} * (document.documentElement.scrollHeight - innerHeight), behavior: 'instant' })`); await sleep(500); await hold(part, x);
+  };
+  const hold = async (part, x) => {
     if (!await js(`(() => { window.held = null; for (let y = 100; y <= 300 && !held; y += 20) for (const x of ${JSON.stringify(x)}) { const hit = document.elementFromPoint(innerWidth * x, y); held = held || hit && hit.closest('p, li, h2, h3'); } window.heldAt = held && held.getBoundingClientRect().top; return !!held; })()`)) throw new Error(`hub: no text at ${part}`);
   };
   const moved = async name => { await sleep(500); worst[name].push(Math.round(await js('held.getBoundingClientRect().top - heldAt'))); };
+  await cdp('Page.addScriptToEvaluateOnNewDocument', { source: "for (const type of ['resize', 'scroll']) addEventListener(type, e => { if (window.mute) e.stopImmediatePropagation(); }, true);" });   // before the page's own listeners
   await size(1000, 700); await cdp('Page.navigate', { url: pathToFileURL(join(ROOT, 'index.html')).href });
   for (let i = 0; !await js('document.readyState === "complete" && !!document.querySelector("body.hub header.top")'); i++) { if (i > 300) throw new Error('hub: loading never happened'); await sleep(10); }
   await js('document.fonts.ready.then(() => 1)');
   for (const part of [0.3, 0.5, 0.6, 0.75]) {
-    await size(1000, 700); await sleep(200); await read(part, [0.5]);
-    for (let w = 960; w >= 400; w -= 40) { await size(w, 700); await sleep(30); }
-    await moved('hub-drag-narrower');
-    // Reading a position here lays the page out before its resize event, as a real window may: the browser's own
-    // correction then comes first and must not pass for the reader scrolling.
-    for (let w = 440; w <= 1000; w += 40) { size(w, 700); await js('held.getBoundingClientRect().top + scrollY'); await sleep(30); }
-    await moved('hub-drag-wider');
+    for (const [from, to, height, x, narrower, wider] of [[1000, 400, 700, [0.5], 'hub-drag-narrower', 'hub-drag-wider'], [1200, 700, 800, [0.5, 0.28], 'hub-drag-out-of-two-columns', 'hub-drag-into-two-columns']]) {
+      await size(from, height); await sleep(200); await read(part, x);
+      for (let w = from - 40; w > to; w -= 40) { await size(w, height); await sleep(30); }
+      await size(to, height); await moved(narrower);
+      // Reading a position here lays the page out before its resize event, as a real window may: the browser's own
+      // correction then comes first and must not pass for the reader scrolling.
+      for (let w = to + 40; w < from; w += 40) { size(w, height); await js('held.getBoundingClientRect().top + scrollY'); await sleep(30); }
+      await size(from, height); await moved(wider);
+    }
+    // A fast drag: the page is laid out at two widths and only the second gets its event, so hold back the first one's.
+    await size(1200, 800); await sleep(200); await read(part, [0.5, 0.28]); await size(1000, 800); await sleep(300);
+    await js('window.mute = true'); await size(1100, 800); await sleep(100); await js('window.mute = false'); await size(1125, 800);
+    await sleep(300); await size(1200, 800); await moved('hub-widths-without-event');
     await size(1180, 820); await sleep(200); await read(part, [0.5, 0.28]); await size(820, 1180); await moved('hub-two-columns-to-one');
     await size(820, 1180); await sleep(200); await read(part, [0.5]); await size(1180, 820); await moved('hub-one-column-to-two');
+    await size(2560, 1300); await sleep(200); await read(part, [0.5, 0.4]); await size(1000, 800); await moved('hub-very-wide');
+    await size(390, 844); await sleep(200); await read(part, [0.5]);
+    await js('(() => { const line = document.getElementById("continue"); line.textContent = "A first lesson to go on with"; line.hidden = false; })()');
+    await moved('hub-line-appears'); await js('document.getElementById("continue").hidden = true');
+    await size(844, 390); await sleep(200); await read(part, [0.5]);
+    await js(`(async () => { for (let i = 0; i < 3; i++) { scrollBy({ top: 40, behavior: 'instant' }); await new Promise(requestAnimationFrame); } })()`); await hold(part, [0.5]);
+    await size(390, 844); await moved('hub-turn-at-scroll-end');
+    // The header's new height is stored at once, so undocking moves nothing below it.
+    const foot = 'document.querySelector("footer, .wrap > :last-child").getBoundingClientRect().top + scrollY';
+    await size(390, 844); await sleep(200); await js(`scrollTo({ top: ${400 + 800 * part}, behavior: 'instant' })`); await sleep(60); await size(800, 844); await sleep(60);
+    const before = await js(foot); await js(`scrollTo({ top: 0, behavior: 'instant' })`); await sleep(60);
+    if (await js('document.body.classList.contains("scrolled")')) throw new Error('hub: undocking never happened');
+    worst['hub-top-after-turn'].push(Math.round(await js(foot) - before)); await sleep(400);
   }
-  for (const [name, all] of Object.entries(worst)) { const ok = all.length === 4 && all.every(d => Math.abs(d) <= 60); ok ? passed++ : failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}  ${JSON.stringify({ moved: all })}`); }
+  for (const [name, all] of Object.entries(worst)) { const ok = all.length === 4 && all.every(d => Math.abs(d) <= (name === 'hub-top-after-turn' ? 1 : 60)); ok ? passed++ : failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}  ${JSON.stringify({ moved: all })}`); }
 }
 
 let close = () => chrome.kill();

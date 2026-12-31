@@ -2,7 +2,7 @@
 
 How a change to this site is checked before it is merged. `node scripts/check-site.mjs` is the structural
 check that CI runs; the rest reads the rendered pages, which CI does not do. All of it runs on any machine
-with Node 18 or later and a headless Chromium: on macOS Google Chrome is found on its own; on Linux install
+with Node 18 or later (22 for `probe-header.mjs`) and a headless Chromium: on macOS Google Chrome is found on its own; on Linux install
 `chromium` (Debian/Ubuntu: `apt-get install chromium`, or `npx playwright install chromium`) and, when it is
 not on the PATH, point `LG_BROWSER` at the binary. The scripts write only under `.renders/` (gitignored) and
 never inside `topics/` or `assets/`.
