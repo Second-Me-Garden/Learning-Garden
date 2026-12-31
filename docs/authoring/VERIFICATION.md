@@ -38,11 +38,12 @@ never inside `topics/` or `assets/`.
 4. After a stylesheet, header or hub change: `sh scripts/render-page.sh <page>` on one lesson per topic and
    the hub, light and dark and the 390 px phone layout, and read them. No script here covers these, so check them
    in a phone-sized window, in both languages: no page is wider than the screen; a link in the section list lands
-   its heading below the docked header; the header's buttons stay on screen; and nothing moves or replays when only
-   the window's height changes, as when a phone's address bar hides.
+   its heading below the docked header; and the header's buttons stay on screen.
 5. After a change to `assets/rail.js`, `style.css` or the lesson header: `sh scripts/probe-rail.sh` must end
    with exit code 0, `mismatch=0` and `missing=0`. All pages take a few minutes; to split them, pass page paths
    and give each part its own copy of the repository, and keep each part's exit code (a pipe hides it).
+   After a change to the header or its docking in `assets/diagram.js`: `node scripts/probe-header.mjs` (about 20
+   seconds) must exit 0. It uses a fixture page, so it does not replace looking at real pages.
 6. Facts: every number on a page is traceable to the page's own lab output or a named primary source at the
    pinned version in the topic's syllabus; a version pin is fetched live (release page, tag list, registry)
    before it is written down; a claim that could not be checked is marked for the reviewer, never smoothed
@@ -57,6 +58,7 @@ never inside `topics/` or `assets/`.
 | English-mode leak scan, with baseline | `scripts/leak-scan.sh` | Node, Chromium, git |
 | One diagram, one step or the review set | `scripts/render-diagram.sh` | Chromium |
 | Whole page, light / dark / phone | `scripts/render-page.sh` | Chromium |
+| Header docking | `scripts/probe-header.mjs` | Node 22, Chromium |
 | Rail reading-band behaviour | `scripts/probe-rail.sh` + `scripts/lib/probe-rail.js` | Chromium |
 
 Measured lab numbers are a different matter: the Metal twins, the `sample` profiles and the NEON and OpenMP

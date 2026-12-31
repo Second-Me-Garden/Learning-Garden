@@ -54,6 +54,7 @@ sh scripts/leak-scan.sh --against main <changed pages>        # no Chinese leaki
 sh scripts/render-diagram.sh <page> <0|1|2> all               # a diagram step by step, desktop and 390 px phone
 sh scripts/render-page.sh <page>                              # a whole page, light / dark / phone
 sh scripts/probe-rail.sh                                      # the lesson rail, after a rail or CSS change
+node scripts/probe-header.mjs                                 # how the header docks, after a header change
 ```
 
 The browser scripts need a headless Chromium (Google Chrome on macOS is found on its own; on Linux install `chromium` or set `LG_BROWSER`) and write only under `.renders/`, which is gitignored.

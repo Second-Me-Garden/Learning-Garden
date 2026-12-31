@@ -1,0 +1,121 @@
+#!/usr/bin/env node
+// Probe how the header docks and undocks (headerDock in assets/diagram.js) in headless Chromium, in real time with
+// motion on, at 320, 390 and 1000 px. The page is a small fixture with the real stylesheet and scripts whose English
+// title wraps the header. Positions are read on every frame:
+//   dock, undock-after-language   nothing below the header moves
+//   height-change-docked          a phone's address bar hiding replays and moves nothing
+//   language-docked               the text being read stays where it is
+//   language-/width-on-the-way-out  no half-way height is stored, and the content is at once where it stays
+//   way-in-still-plays            no inline animation or measuring class is left behind
+// Run it after any change to headerDock or to the header's styles or markup. Needs Node 22 (built-in WebSocket) and
+// the browser that scripts/lib/browser.sh finds.
+//
+// Usage: node scripts/probe-header.mjs
+// Prints one line per case and a summary; exit 1 when a case fails or did not run.
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7;
+const work = join(ROOT, '.renders'), page = join(work, 'header-fixture.html');
+mkdirSync(work, { recursive: true });
+writeFileSync(page, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="../assets/style.css"><script src="../assets/theme.js"></script><script src="../assets/lang.js"></script></head><body><div class="wrap">
+<header class="top"><a class="brand" href="#"><span class="mark" aria-hidden="true"><img src="../assets/brand/symbol.svg" alt=""></span><span class="wordmark">Learning Garden</span></a>
+<a class="crumb" href="#">Topic</a><span class="crumb current" lang="zh-CN">Short</span><span class="crumb current" lang="en">A long lesson title that needs a second line on every phone, and on a desktop window too when it goes on and on like this one does, to its end</span>
+<span class="spacer"></span><button class="lang" type="button">EN</button><button class="theme" type="button">o</button></header><h1>Fixture</h1>
+${Array.from({ length: 80 }, (_, i) => `<p>Paragraph ${i}, the same in both languages.</p>`).join('\n')}
+</div><script src="../assets/diagram.js"></script></body></html>`);
+
+// Runs in the page.
+function helpers() {
+  const H = document.querySelector('header.top'), end = document.querySelector('.wrap').lastElementChild;
+  const text = [...document.querySelectorAll('.wrap > p')][30];
+  const read = { place: () => end.getBoundingClientRect().top + scrollY, pill: () => H.getBoundingClientRect().top, text: () => text.getBoundingClientRect().top };
+  const docked = () => document.body.classList.contains('scrolled');
+  let plays = 0, watch = null;
+  document.addEventListener('animationstart', e => { if (e.target === H) plays++; });
+  window.T = {
+    go: y => scrollTo({ top: y, behavior: 'instant' }), docked, lang: l => LG.set(l),
+    leaving: () => document.body.classList.contains('leaving'),
+    // start() notes read[name] and follows it on every frame until stop() returns the largest distance.
+    // With last=true the distance is taken from where it ends up, not from where it began.
+    start(name) { plays = 0; const v = [read[name]()], me = watch = { v }; (function f() { if (watch !== me) return; v.push(read[name]()); requestAnimationFrame(f); })(); },
+    stop(last) { const v = watch.v; watch = null; const ref = last ? v.at(-1) : v[0]; return { moved: Math.round(Math.max(...v.map(x => Math.abs(x - ref))) * 10) / 10, frames: v.length, plays }; },
+    height: () => ({ stored: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--rest-h')), real: H.offsetHeight }),
+    rest: () => ({ animations: H.getAnimations().length, inline: H.style.animation, measuring: document.body.classList.contains('measuring') }),
+  };
+}
+
+const browser = execFileSync('sh', ['-c', '. "$1"; lg_browser', 'sh', join(ROOT, 'scripts/lib/browser.sh')], { encoding: 'utf8' }).trim();
+const profile = mkdtempSync(join(tmpdir(), 'lg-header-'));
+const chrome = spawn(browser, ['--headless=new', '--disable-gpu', '--no-sandbox', '--hide-scrollbars', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let passed = 0, failed = 0;
+
+async function connect() {
+  const base = await new Promise((ok, no) => {
+    let log = '';
+    chrome.on('exit', () => no(new Error('the browser ended early')));
+    chrome.stderr.on('data', d => { log += d; const m = /ws:\/\/([^/]+)\//.exec(log); if (m) ok(m[1]); });
+    setTimeout(() => no(new Error('the browser did not start')), 20000).unref();
+  });
+  const target = (await (await fetch(`http://${base}/json`)).json()).find(t => t.type === 'page');
+  const ws = new WebSocket(target.webSocketDebuggerUrl), waiting = new Map();
+  await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('no connection to the browser')); });
+  let id = 0;
+  ws.onmessage = e => { const m = JSON.parse(e.data), w = waiting.get(m.id); if (w) { waiting.delete(m.id); m.error ? w.no(new Error(m.error.message)) : w.ok(m.result); } };
+  return (method, params = {}) => new Promise((ok, no) => { waiting.set(++id, { ok, no }); ws.send(JSON.stringify({ id, method, params })); });
+}
+
+async function probe(cdp, W) {
+  const js = async expression => { const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
+  const size = (width, height) => cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  const until = async (want, what) => { for (let i = 0; i < 300; i++) { if (await js(want)) return; await sleep(10); } throw new Error(`${W} px: ${what} never happened`); };
+  const scroll = async (y, docked) => { await js(`T.go(${y})`); await until(`T.docked() === ${docked}`, docked ? 'docking' : 'undocking'); };
+  const result = (ok, name, info) => { ok ? passed++ : failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${W} ${name}  ${JSON.stringify(info)}`); };
+  const fresh = async () => { await size(W, 800); await js('localStorage.setItem("lg-lang", "zh-CN")').catch(() => {}); await cdp('Page.navigate', { url: pathToFileURL(page).href }); await until('document.readyState === "complete" && !!document.querySelector("header.top")', 'loading'); await js('document.fonts.ready.then(() => 1)'); await js(`(${helpers})()`); await js('T.lang("zh-CN")'); await sleep(100); };
+
+  await fresh();
+  await js('T.start("place")'); await scroll(900, true); await sleep(700);
+  let r = await js('T.stop()'); result(r.moved <= 1, 'dock', r);
+
+  await js('T.start("pill")');
+  for (const h of [744, 800, 744]) { await size(W, h); await sleep(250); }
+  r = await js('T.stop()'); result(r.moved <= 0.5 && r.plays === 0, 'height-change-docked', r);
+
+  await js('T.start("text"), T.lang("en")'); await sleep(500);
+  r = await js('T.stop(true)');
+  result(r.moved <= 1, 'language-docked', r);
+
+  await js('T.start("place")'); await scroll(0, false); await sleep(700);
+  r = await js('T.stop()'); result(r.moved <= 1, 'undock-after-language', r);
+
+  for (const name of ['language', 'width']) {
+    await fresh();
+    if (name === 'width') await js('T.lang("en")');
+    await scroll(900, true); await sleep(700); await scroll(0, false); await sleep(60);
+    const leaving = await js('T.leaving()');
+    if (name === 'language') await js('T.lang("en")'); else await size(W + 90, 800);
+    await js('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(1))))');
+    await js('T.start("place")'); await sleep(800);
+    r = { leaving, ...await js('T.stop(true)'), ...await js('T.height()') };
+    result(leaving && r.moved <= 1 && Math.abs(r.stored - r.real) <= 0.5, `${name}-on-the-way-out`, r);
+  }
+  await scroll(900, true); await sleep(60);
+  r = await js('T.rest()'); result(r.animations > 0 && !r.inline && !r.measuring, 'way-in-still-plays', r);
+}
+
+try {
+  const cdp = await connect();
+  await cdp('Page.enable');
+  for (const W of WIDTHS) await probe(cdp, W);
+} catch (e) { failed++; console.log(`FAIL ${e.message}`); }
+chrome.removeAllListeners('exit');
+const gone = new Promise(r => chrome.once('exit', r)); chrome.kill(); await gone;
+// The browser's helper processes may still be writing for a moment; a leftover temporary folder is no test failure.
+try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.error(`left behind: ${profile}`); }
+console.log(`header probe: ${passed} of ${WIDTHS.length * CASES} passed, ${failed} failed`);
+process.exit(failed || passed !== WIDTHS.length * CASES ? 1 : 0);

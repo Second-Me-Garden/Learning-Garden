@@ -146,10 +146,12 @@
       SHOW = top + h / 2 + GAP; HIDE = top + h / 2 - GAP;
       document.body.classList.remove('measuring');
     }
-    let width = window.innerWidth, pending = false;
+    let width = window.innerWidth;
     function measure() {
       width = window.innerWidth;
-      if (leaving) { pending = true; return; }   // half-way through the way out: read it when that ends
+      // Half-way through the way out the header has no size worth reading, and the page would sit on the old one:
+      // end it here, at rest.
+      if (leaving) { clearTimeout(leaving); leaving = null; document.body.classList.remove('leaving'); }
       if (!on) { readRest(); return; }
       // Docked: put the header back for the reading, then dock it again without playing the way in.
       // The browser gives up its own scroll anchoring over this, so keep what is being read in place by hand.
@@ -189,7 +191,7 @@
         if (!reduce) {
           document.body.classList.add('leaving');
           if (leaving) clearTimeout(leaving);
-          leaving = setTimeout(() => { leaving = null; document.body.classList.remove('leaving'); if (pending) { pending = false; measure(); } }, OUT_MS);
+          leaving = setTimeout(() => { leaving = null; document.body.classList.remove('leaving'); }, OUT_MS);
         }
       }
     }
@@ -197,8 +199,8 @@
     measure();
     // Only the width changes the header; a phone's address bar changes the height all the time.
     window.addEventListener('resize', () => { if (window.innerWidth !== width) measure(); });
-    // Two frames later: the browser first settles the scroll position for the other language's text.
-    document.addEventListener('lg-lang', () => requestAnimationFrame(() => requestAnimationFrame(measure)));
+    // Docked, two frames later: the browser first settles the scroll position for the other language's text.
+    document.addEventListener('lg-lang', () => { if (on) requestAnimationFrame(() => requestAnimationFrame(measure)); else measure(); });
     window.addEventListener('scroll', onScroll, { passive: true });
     update();
   }
