@@ -198,7 +198,42 @@
     function onScroll() { update(); }
     measure();
     // Only the width changes the header; a phone's address bar changes the height all the time.
-    window.addEventListener('resize', () => { if (window.innerWidth !== width) measure(); });
+    window.addEventListener('resize', () => { if (window.innerWidth !== width) { measure(); hold(); } });
+
+    // Keep the place when the width changes (a phone turned round). Browsers do this themselves, but Chrome gives up
+    // as soon as the padding or maximum width around the text changes, and every breakpoint here does that.
+    // After each scroll, note what is at the reading line and how far down it the line is; put that back afterwards.
+    const LINE = 100, BLOCKS = 'p,li,h1,h2,h3,h4,pre,tr,figcaption,summary,dt,dd,svg';
+    let places = [], holding = null;
+    function note() {
+      if (holding) return;
+      places = [];
+      if (!on) return;   // at the top there is nothing to keep
+      for (let y = LINE; y <= LINE + 200 && places.length < 3; y += 20) {
+        const hit = document.elementFromPoint(window.innerWidth / 2, y), el = hit && hit.closest(BLOCKS);
+        if (!el || el.closest('header.top, .rail') || places.some(p => p.el === el)) continue;
+        const b = el.getBoundingClientRect();
+        places.push({ el, y, part: b.height ? (y - b.top) / b.height : 0 });
+      }
+    }
+    function restore() {
+      const p = places.find(p => p.el.getClientRects().length);
+      if (!p) return;
+      const b = p.el.getBoundingClientRect(), off = b.top + p.part * b.height - p.y;
+      if (Math.abs(off) > 1) window.scrollBy({ top: off, behavior: 'instant' });
+    }
+    function hold() {
+      if (!on) places = [];   // back at the top since the last note
+      if (!places.length) return;
+      clearTimeout(holding);
+      holding = setTimeout(() => { restore(); holding = null; note(); }, 150);
+      restore();
+      requestAnimationFrame(() => { if (holding) restore(); });   // again after the browser's own correction
+    }
+    let noting = null;
+    const noteSoon = () => { clearTimeout(noting); noting = setTimeout(note, 100); };
+    window.addEventListener('scroll', noteSoon, { passive: true });
+    for (const type of ['click', 'lg-lang']) document.addEventListener(type, noteSoon);   // these can move the text without a scroll
     // Docked, two frames later: the browser first settles the scroll position for the other language's text.
     document.addEventListener('lg-lang', () => { if (on) requestAnimationFrame(() => requestAnimationFrame(measure)); else measure(); });
     window.addEventListener('scroll', onScroll, { passive: true });
