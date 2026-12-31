@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkPage, pageType, externalLoads, inventory, missingFromBaseline, notInBaseline, progressProblems, readTopicMap, topicMapProblems } from './check-site.mjs';
+import { checkPage, pageType, externalLoads, inventory, missingFromBaseline, notInBaseline, progressProblems, readTopicMap, topicMapProblems, hebrewProblems } from './check-site.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -220,6 +220,30 @@ test('topic map: categories, cards, status and addresses', () => {
   fires(run(s => once(s, 'category: "life"', 'category: "tech"')), 'under life, expected tech', 'wrong section');
   fires(run(undefined, undefined, [...pages, 'topics/hebrew/index.html']), 'is planned but', 'planned with a page');
   fires(run(undefined, undefined, [...pages, 'topics/greek/index.html']), 'not in the topic map', 'page off the map');
+});
+
+test('Hebrew: only in leaf lang="he" dir="rtl" elements that hold nothing else', () => {
+  const good = [
+    '<p>1. <span lang="he" dir="rtl">שָׁלוֹם</span> (peace)</p>',
+    '<p dir="rtl" lang="he" class="v">בָּרָא אֱלֹהִים׃</p>',
+    '<!-- שלום --><p lang="zh-CN">x</p><p lang="en" data-study>x</p><p lang="zh-CN" data-study>x</p>',
+  ];
+  for (const h of good) assert.deepEqual(hebrewProblems('x', h), [], h);
+  const bad = [
+    ['<p>שלום</p>', 'outside a lang="he"'],
+    ['<p lang="en">&#x5E9;&#1500;</p>', 'outside a lang="he"'],
+    ['<p title="שלום">x</p>', 'outside a lang="he"'],
+    ['<p lang="he" dir="rtl" title="שלום">שלום</p>', 'inside an attribute'],
+    ['<p lang="he">שלום</p>', 'without dir="rtl"'],
+    ['<html dir="rtl"><p>x</p></html>', 'dir="rtl" outside'],
+    ['<p lang="he" dir="rtl"><b>שלום</b></p>', 'must be a leaf'],
+    ['<p lang="he" dir="rtl">1 שלום</p>', 'only Hebrew'],
+    ['<p lang="he" dir="rtl">(שלום)</p>', 'only Hebrew'],
+    ['<p data-study>x</p>', 'data-study needs'],
+  ];
+  for (const [h, part] of bad) fires(hebrewProblems('x', h), part, h);
+  fires(checkPage(PHASE, once(read(PHASE), '</body>', '<p>שלום</p></body>'), all), 'outside a lang="he"');
+  assert.deepEqual(hebrewProblems('specimen', read('docs/authoring/specimens/hebrew.html')), []);
 });
 
 test('the command runs and checks when reached through a symlinked folder', () => {

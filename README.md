@@ -28,6 +28,7 @@ index.html                    topic hub
 assets/style.css              tokens, light/dark, layout
 assets/diagram.js             diagram stepper (play / step / reset, ← → space)
 assets/quiz.js                checkpoint quiz (localStorage only)
+assets/fonts/hebrew/          Hebrew font (OFL), loaded only where Hebrew appears
 assets/topics.js              topic map: categories, topics, relations
 assets/continue.js            hub: "continue learning" (the lesson last opened, localStorage only)
 topics/<topic>/index.html     phase map + roadmap diagram

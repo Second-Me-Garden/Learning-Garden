@@ -94,6 +94,19 @@ A lab-setup page whose labs run on the host rather than in a VM uses 为什么�
 - Never use circled numbers (the glyphs U+2460 to U+2473) anywhere, including captions. Write `1.` or `Step 1`.
 - Never use a single quote or apostrophe inside caption text (captions live in single-quoted attributes). Use `’` only in prose, never in captions.
 
+## Hebrew text (2026-12-31, PRD-001 RQ-04 to RQ-06)
+
+Hebrew is the language being learned, not a third interface language. Explanations stay paired zh-CN / en.
+
+- Every piece of Hebrew is a leaf element with both attributes: `<span lang="he" dir="rtl">…</span>` in a sentence, `<p lang="he" dir="rtl">…</p>` for a verse. The page and every container stay left to right; `dir="rtl"` appears nowhere else.
+- The element holds only Hebrew letters, points, spaces and simple punctuation. A verse number, bracket or transliteration goes outside it, in its own element, so it keeps its place.
+- No Hebrew in attributes, captions or titles.
+- Bible translations are study text: `<p lang="zh-CN" data-study>` and `<p lang="en" data-study>` stay visible in both language modes. `data-study` is for quoted Bible text only, never for explanations.
+- The font is "LG Hebrew" in `assets/style.css` (`assets/fonts/hebrew/README.md`); it has one weight, so Hebrew is never bold or italic. Its README lists two faults; do not print Jerusalem with two vowels under the lamed until the first is settled.
+- After a change to the font or these rules, read `docs/authoring/specimens/hebrew.html` in a browser, light and dark, 1440 and 390 px. It is not published.
+
+The checker enforces the first three and the `data-study` attribute's language.
+
 ## Diagrams
 
 ```html

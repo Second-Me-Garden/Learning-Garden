@@ -91,6 +91,33 @@ export function externalLoads(text, kind = 'html') {
   return found;
 }
 
+// Hebrew text (contract: Hebrew text; PRD-001 RQ-05, AC-06). Hebrew sits only in a leaf element carrying
+// lang="he" and dir="rtl", and that element holds nothing but Hebrew: digits, Latin and brackets inside it
+// would be reordered. Anywhere else, attributes included, a Hebrew character is a mistake.
+const HEBREW = /[\u0590-\u05FF\uFB1D-\uFB4F]/;
+const decodeRefs = s => s.replace(/&#(?:x([0-9a-f]+)|(\d+));/gi, (m, h, d) => { const n = h ? parseInt(h, 16) : Number(d); return n <= 0x10FFFF ? String.fromCodePoint(n) : m; });
+export function hebrewProblems(rel, html) {
+  const out = [];
+  let text = decodeRefs(html.replace(/<!--[\s\S]*?-->/g, ''));
+  const TAG = `(?:[^>"']|"[^"]*"|'[^']*')*`;
+  for (const m of text.matchAll(new RegExp(`<([a-zA-Z][\\w-]*)(${TAG})>`, 'g'))) {
+    const he = /\slang=["']?he\b/i.test(m[2]), rtl = /\sdir=["']?rtl\b/i.test(m[2]);
+    if (he && !rtl) out.push(`${rel}: lang="he" without dir="rtl": <${m[1]}${m[2]}>`);
+    if (rtl && !he) out.push(`${rel}: dir="rtl" outside a lang="he" element: <${m[1]}${m[2]}>`);
+    if (/\sdata-study\b/.test(m[2]) && !/\slang="(?:zh-CN|en)"/.test(m[2])) out.push(`${rel}: data-study needs lang="zh-CN" or lang="en": <${m[1]}${m[2]}>`);
+  }
+  text = text.replace(new RegExp(`<([a-zA-Z][\\w-]*)(${TAG}\\slang=(?:"he"|'he'|he\\b)${TAG})>([\\s\\S]*?)</\\1>`, 'g'), (all, tag, attrs, body) => {
+    if (body.includes('<')) { out.push(`${rel}: lang="he" element must be a leaf: ${all.slice(0, 80)}`); return ''; }
+    const bad = body.replace(/&nbsp;/g, ' ').replace(/[\u0590-\u05FF\uFB1D-\uFB4F\u200C-\u200F\u25CC\s.,:;?!]/g, '');
+    if (bad) out.push(`${rel}: lang="he" element holds "${bad.slice(0, 20)}" (only Hebrew belongs there)`);
+    if (HEBREW.test(attrs)) out.push(`${rel}: Hebrew inside an attribute`);
+    return '';
+  });
+  const stray = HEBREW.exec(text);
+  if (stray) out.push(`${rel}: Hebrew outside a lang="he" element: "${text.slice(Math.max(0, stray.index - 20), stray.index + 20).replace(/\s+/g, ' ')}"`);
+  return out;
+}
+
 // The rules for one page. `rel` uses forward slashes; `exists(target)` resolves a local href or src
 // against the page and says whether the file is there.
 export function checkPage(rel, html, exists) {
@@ -98,6 +125,7 @@ export function checkPage(rel, html, exists) {
   const type = pageType(rel);
   if (!type) problems.push(`${rel}: unknown page type (register it in PAGE_TYPES with its own rules)`);
   for (const ext of externalLoads(html)) problems.push(`${rel}: loads from another host: ${ext}`);
+  problems.push(...hebrewProblems(rel, html));
 
   // local links and assets
   for (const m of html.matchAll(/\b(?:href|src)="([^"#?]+)[^"]*"/g)) {
