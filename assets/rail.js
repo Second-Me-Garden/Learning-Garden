@@ -9,6 +9,7 @@
  *   h1                                          this page's title (first text node)
  *   h2[id]                                      section list (ids assigned if missing)
  *   nav.pn a                                    prev/next phase links (file:// fallback)
+ * Below 1480 px the rail is hidden and its section list is a fold (details.page-toc) above the first h2.
  * Phase titles come from the topic page (../index.html) when served over http(s);
  * under file:// fetch is blocked, so plots show number + state only.
  * States use the same localStorage rule as progress.js (lg-quiz:<id> full marks = done).
@@ -120,6 +121,13 @@
       li.appendChild(a); toc.appendChild(li);
     });
     nav.appendChild(toc); panel.appendChild(nav);
+    // The same list as a fold above the first section, for widths without the rail.
+    const fold = document.createElement('details'); fold.className = 'page-toc';
+    const sum = document.createElement('summary'); sum.textContent = T('sections'); fold.appendChild(sum);
+    const foldNav = nav.cloneNode(true); foldNav.firstChild.className = ''; fold.appendChild(foldNav);
+    // Close before the browser jumps, or the closing fold would move the target.
+    foldNav.addEventListener('click', e => { if (e.target.closest('a')) fold.open = false; });
+    const h0 = document.querySelector('h2'); h0.parentNode.insertBefore(fold, h0);
   }
   if (tools.childNodes.length) panel.appendChild(tools);
   // Current section: the last heading that has risen into the reading band, the top quarter of the window
@@ -191,7 +199,7 @@
   }
   build();
   document.addEventListener('lg-lang', () => {
-    document.querySelectorAll('aside.rail').forEach(el => el.remove());
+    document.querySelectorAll('aside.rail, details.page-toc').forEach(el => el.remove());
     document.body.classList.remove('lesson');
     build();
   });

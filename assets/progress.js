@@ -13,6 +13,7 @@
  *     <circle class="plot" data-phase data-href data-title>
  *     <text data-phase-label="<id>">      → class now
  *     <p class="next" data-next>          → link to the "now" phase
+ *   Added by this script: <ol class="track-links">, the plots as buttons for phones
  */
 (function () {
   'use strict';
@@ -53,6 +54,21 @@
       const T = (k) => (window.LG ? window.LG.t(k) : k);
       const st = plot.classList.contains('done') ? T('done') : plot.classList.contains('now') ? T('now') : T('ahead');
       a.setAttribute('aria-label', plot.dataset.title + '，' + st);
+    }
+    // The same links as wrapping 44 px buttons; style.css shows them on phones instead of the drawing.
+    if (total && root.classList.contains('track') && plots.every(p => p.closest('a'))) {
+      const old = root.querySelector('.track-links'); if (old) old.remove();
+      const ol = document.createElement('ol'); ol.className = 'track-links';
+      for (const plot of plots) {
+        const from = plot.closest('a'), li = document.createElement('li'), a = document.createElement('a');
+        li.className = ['done', 'now'].filter(c => plot.classList.contains(c)).join(' ');
+        a.href = from.getAttribute('href');
+        a.textContent = /\d+$/.exec(plot.dataset.phase)[0];
+        a.setAttribute('aria-label', from.getAttribute('aria-label'));
+        li.appendChild(a); ol.appendChild(li);
+      }
+      const svg = root.querySelector('svg'); svg.parentNode.insertBefore(ol, svg.nextSibling);
+      root.classList.add('has-links');
     }
     const next = root.querySelector('[data-next]');
     if (next && total) {

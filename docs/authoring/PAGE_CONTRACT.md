@@ -98,14 +98,27 @@ A lab-setup page whose labs run on the host rather than in a VM uses 为什么�
 
 Hebrew is the language being learned, not a third interface language. Explanations stay paired zh-CN / en.
 
-- Every piece of Hebrew is a leaf element with both attributes: `<span lang="he" dir="rtl">…</span>` in a sentence, `<p lang="he" dir="rtl">…</p>` for a verse. The page and every container stay left to right; `dir="rtl"` appears nowhere else.
+- Every piece of Hebrew is a leaf element with both attributes: `<span lang="he" dir="rtl">…</span>` in a sentence, `<p lang="he" dir="rtl">…</p>` for a verse. Only `span`, `p` and `div` carry them: in a table cell, heading, list item or button, put a `span` inside. Not in SVG yet. The page and every container stay left to right; `dir="rtl"` appears nowhere else.
 - The element holds only Hebrew letters, points, spaces and simple punctuation. A verse number, bracket or transliteration goes outside it, in its own element, so it keeps its place.
 - No Hebrew in attributes, captions or titles.
-- Bible translations are study text: `<p lang="zh-CN" data-study>` and `<p lang="en" data-study>` stay visible in both language modes. `data-study` is for quoted Bible text only, never for explanations.
-- The font is "LG Hebrew" in `assets/style.css` (`assets/fonts/hebrew/README.md`); it has one weight, so Hebrew is never bold or italic. Its README lists two faults; do not print Jerusalem with two vowels under the lamed until the first is settled.
+- Bible translations are study text (`data-study`, see Bible quotations): the Chinese and the English both stay visible in both language modes. `data-study` is for quoted Bible text only, never for explanations.
+- The font is "LG Hebrew" in `assets/style.css` (`assets/fonts/hebrew/README.md`). It is a candidate, not a decision, and AC-05 is not met: the README lists every overlap found, and none is fixed. Hebrew is never bold or italic, because the candidate has one weight.
 - After a change to the font or these rules, read `docs/authoring/specimens/hebrew.html` in a browser, light and dark, 1440 and 390 px. It is not published.
 
-The checker enforces the first three and the `data-study` attribute's language.
+The checker enforces the first three and the `data-study` attribute's language, on page HTML including inline scripts and styles. It does not read `assets/*.js`: a Hebrew data script needs its own rule when the first one is added. Whether `data-study` marks Bible text or an explanation is for the reviewer.
+
+## Bible quotations (2026-12-31, PRD-001 RQ-10, RQ-11, RQ-17)
+
+One element per verse, never a range: `<p lang="en" data-study data-edition="ESV" data-ref="Ps 23:1">…</p>`.
+
+- `data-edition` is `ESV`, `NASB1995` (both `lang="en"`) or `CUV1919` (`lang="zh-CN"`). `data-ref` uses the verse numbers of that edition, not the Hebrew ones.
+- Every page quoting the ESV or the NASB carries that edition's notice in an element with `data-notice="ESV"` or `data-notice="NASB1995"`. Copy the wording from the publisher's permissions page when the first unit is written; the checker only looks for the publisher's name.
+- The checker counts every showing across the site, repeats included: ESV at most 500 (it warns from 400) and at most half of a book, NASB at most 1,000 and never a whole book. A new book needs its verse total in `BOOK_VERSES`. The publishers' limits on the share of the whole work are not counted; the reviewer checks them.
+- It reads page HTML only. If verses are ever drawn from a data script, they must be counted there first.
+
+## Below the rail's width (2026-12-31, PRD-001 RQ-14)
+
+Under 1480 px, `rail.js` puts the rail's section list in a fold (`details.page-toc`) above the first `h2`, so a lesson's first `h2` stays a direct child of `.wrap`. On phones the hub's track becomes numbered 44 px buttons (`progress.js`, `.track-links`); write only the drawing, the buttons are made from it.
 
 ## Diagrams
 

@@ -91,31 +91,93 @@ export function externalLoads(text, kind = 'html') {
   return found;
 }
 
-// Hebrew text (contract: Hebrew text; PRD-001 RQ-05, AC-06). Hebrew sits only in a leaf element carrying
-// lang="he" and dir="rtl", and that element holds nothing but Hebrew: digits, Latin and brackets inside it
-// would be reordered. Anywhere else, attributes included, a Hebrew character is a mistake.
+// Hebrew text (contract: Hebrew text; PRD-001 RQ-05, AC-06). Hebrew sits only in a leaf <span>, <p> or <div>
+// carrying lang="he" and dir="rtl", and that element holds nothing but Hebrew: digits, Latin and brackets inside
+// it would be reordered. Anywhere else, attributes, scripts and styles included, a Hebrew character is a mistake.
 const HEBREW = /[\u0590-\u05FF\uFB1D-\uFB4F]/;
-const decodeRefs = s => s.replace(/&#(?:x([0-9a-f]+)|(\d+));/gi, (m, h, d) => { const n = h ? parseInt(h, 16) : Number(d); return n <= 0x10FFFF ? String.fromCodePoint(n) : m; });
+const NAMED = { nbsp: '\u00A0', ensp: ' ', emsp: ' ', thinsp: ' ', hairsp: ' ', zwnj: '\u200C', zwj: '\u200D', lrm: '\u200E', rlm: '\u200F', ndash: '\u2013', mdash: '\u2014', hellip: '\u2026' };
+const codePoint = (m, n) => n <= 0x10FFFF ? String.fromCodePoint(n) : m;
+const decodeRefs = s => s
+  .replace(/&#(?:x([0-9a-f]+)|(\d+));?/gi, (m, h, d) => codePoint(m, h ? parseInt(h, 16) : Number(d)))
+  .replace(/&([a-z]+);/g, (m, n) => NAMED[n] ?? m)
+  .replace(/\\u(?:\{([0-9a-f]+)\}|([0-9a-f]{4}))/gi, (m, a, b) => codePoint(m, parseInt(a || b, 16)))   // JavaScript escapes
+  .replace(/\\0{0,2}(5[9a-f][0-9a-f]|fb[1-4][0-9a-f])\b/gi, (m, h) => codePoint(m, parseInt(h, 16)));    // CSS escapes
+function attributes(src) {
+  const out = {};
+  for (const m of src.matchAll(/([^\s=>"'\/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
+    const k = m[1].toLowerCase();
+    if (!(k in out)) out[k] = m[2] ?? m[3] ?? m[4] ?? '';   // the first of two equal attributes wins, as in a browser
+  }
+  return out;
+}
 export function hebrewProblems(rel, html) {
   const out = [];
-  let text = decodeRefs(html.replace(/<!--[\s\S]*?-->/g, ''));
-  const TAG = `(?:[^>"']|"[^"]*"|'[^']*')*`;
-  for (const m of text.matchAll(new RegExp(`<([a-zA-Z][\\w-]*)(${TAG})>`, 'g'))) {
-    const he = /\slang=["']?he\b/i.test(m[2]), rtl = /\sdir=["']?rtl\b/i.test(m[2]);
-    if (he && !rtl) out.push(`${rel}: lang="he" without dir="rtl": <${m[1]}${m[2]}>`);
-    if (rtl && !he) out.push(`${rel}: dir="rtl" outside a lang="he" element: <${m[1]}${m[2]}>`);
-    if (/\sdata-study\b/.test(m[2]) && !/\slang="(?:zh-CN|en)"/.test(m[2])) out.push(`${rel}: data-study needs lang="zh-CN" or lang="en": <${m[1]}${m[2]}>`);
-  }
-  text = text.replace(new RegExp(`<([a-zA-Z][\\w-]*)(${TAG}\\slang=(?:"he"|'he'|he\\b)${TAG})>([\\s\\S]*?)</\\1>`, 'g'), (all, tag, attrs, body) => {
-    if (body.includes('<')) { out.push(`${rel}: lang="he" element must be a leaf: ${all.slice(0, 80)}`); return ''; }
-    const bad = body.replace(/&nbsp;/g, ' ').replace(/[\u0590-\u05FF\uFB1D-\uFB4F\u200C-\u200F\u25CC\s.,:;?!]/g, '');
+  const text = decodeRefs(html.replace(/<!--[\s\S]*?--!?>/g, ''));
+  let rest = '', at = 0;
+  for (const m of text.matchAll(/<([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g)) {
+    if (m.index < at) continue;   // inside a Hebrew element already read
+    const a = attributes(m[2]), tag = m[1].toLowerCase(), he = (a.lang || '').toLowerCase() === 'he', dir = (a.dir || '').toLowerCase();
+    if (he && dir !== 'rtl') out.push(`${rel}: lang="he" without dir="rtl": ${m[0]}`);
+    if (!he && 'dir' in a && dir !== 'ltr') out.push(`${rel}: dir="${dir}" outside a lang="he" element: ${m[0]}`);
+    if (/(^|[;\s])(direction|unicode-bidi)\s*:/i.test(a.style || '')) out.push(`${rel}: text direction set in a style attribute: ${m[0]}`);
+    if ('data-study' in a && !/^(zh-CN|en)$/.test(a.lang || '')) out.push(`${rel}: data-study needs lang="zh-CN" or lang="en": ${m[0]}`);
+    if (!he) continue;
+    if (!/^(span|p|div)$/.test(tag)) out.push(`${rel}: lang="he" belongs on a span, p or div, not <${tag}>`);
+    if (HEBREW.test(m[2])) out.push(`${rel}: Hebrew inside an attribute: ${m[0]}`);
+    const from = m.index + m[0].length, body = text.slice(from, text.indexOf('<', from) < 0 ? text.length : text.indexOf('<', from));
+    const end = from + body.length;
+    if (!new RegExp(`^</${tag}\\s*>`, 'i').test(text.slice(end))) out.push(`${rel}: lang="he" element must be a leaf: ${text.slice(m.index, m.index + 80)}`);
+    const bad = body.replace(/[\u0590-\u05FF\uFB1D-\uFB4F\u034F\u200C-\u200F\u25CC\u2013\u2014\u2026\s.,:;?!]/g, '');
     if (bad) out.push(`${rel}: lang="he" element holds "${bad.slice(0, 20)}" (only Hebrew belongs there)`);
-    if (HEBREW.test(attrs)) out.push(`${rel}: Hebrew inside an attribute`);
-    return '';
-  });
-  const stray = HEBREW.exec(text);
-  if (stray) out.push(`${rel}: Hebrew outside a lang="he" element: "${text.slice(Math.max(0, stray.index - 20), stray.index + 20).replace(/\s+/g, ' ')}"`);
+    rest += text.slice(at, m.index); at = end;
+  }
+  rest += text.slice(at);
+  const stray = HEBREW.exec(rest);
+  if (stray) out.push(`${rel}: Hebrew outside a lang="he" element: "${rest.slice(Math.max(0, stray.index - 20), stray.index + 20).replace(/\s+/g, ' ')}"`);
   return out;
+}
+
+// Quoted Bible translations (PRD-001 RQ-10, RQ-11, RQ-17; contract: Bible quotations). One element per verse, naming
+// its edition and verse, so the site-wide limits can be counted. Every showing counts, repeats included: stricter
+// than the licences need, never looser.
+export const EDITIONS = {
+  ESV: { lang: 'en', limit: 500, warn: 400, bookShare: 0.5, notice: /Crossway/ },
+  NASB1995: { lang: 'en', limit: 1000, warn: 900, bookShare: 1, notice: /Lockman/ },
+  CUV1919: { lang: 'zh-CN' },   // public domain: no limit, no notice
+};
+// Verses per book, English numbering. A quotation from a book that is not here fails until its total is added.
+export const BOOK_VERSES = { Gen: 1533, Ps: 2461 };
+export function quotationProblems(pagesHtml) {
+  const problems = [], warnings = [], total = {}, books = {};
+  for (const [rel, raw] of pagesHtml) {
+    const html = raw.replace(/<!--[\s\S]*?--!?>/g, ''), used = new Set(), notices = {};
+    for (const m of html.matchAll(/<([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g)) {
+      const a = attributes(m[2]);
+      if ('data-notice' in a) notices[a['data-notice']] = html.slice(m.index, html.indexOf(`</${m[1]}>`, m.index));
+      if (!('data-study' in a) && !('data-edition' in a) && !('data-ref' in a)) continue;
+      const name = a['data-edition'], ed = Object.hasOwn(EDITIONS, name ?? '') ? EDITIONS[name] : null, ref = /^([1-3]?[A-Z][a-z]+) (\d+):(\d+)$/.exec(a['data-ref'] || '');
+      if (!('data-study' in a)) problems.push(`${rel}: a quoted verse needs data-study: ${m[0]}`);
+      if (!ed) { problems.push(`${rel}: a quoted verse needs data-edition (${Object.keys(EDITIONS).join(', ')}): ${m[0]}`); continue; }
+      if (a.lang !== ed.lang) problems.push(`${rel}: ${name} text needs lang="${ed.lang}": ${m[0]}`);
+      if (!ref) { problems.push(`${rel}: a quoted verse needs data-ref naming one verse, like "Gen 1:1": ${m[0]}`); continue; }
+      if (!ed.limit) continue;
+      used.add(name);
+      total[name] = (total[name] || 0) + 1;
+      if (!BOOK_VERSES[ref[1]]) problems.push(`${rel}: ${ref[1]} has no verse total in BOOK_VERSES`);
+      ((books[name] ??= {})[ref[1]] ??= new Set()).add(`${ref[2]}:${ref[3]}`);
+    }
+    for (const name of used) if (!EDITIONS[name].notice.test(notices[name] || '')) problems.push(`${rel}: quotes the ${name} without its notice (data-notice="${name}")`);
+  }
+  for (const [name, n] of Object.entries(total)) {
+    const ed = EDITIONS[name];
+    if (n > ed.limit) problems.push(`${name}: ${n} verses quoted, the limit is ${ed.limit}`);
+    else if (n >= ed.warn) warnings.push(`${name}: ${n} of ${ed.limit} verses used; tell the Founder`);
+    for (const [book, set] of Object.entries(books[name] || {})) {
+      const max = BOOK_VERSES[book] * ed.bookShare;
+      if (ed.bookShare < 1 ? set.size > max : set.size >= max) problems.push(`${name}: ${set.size} verses of ${book}, more than its terms allow`);
+    }
+  }
+  return { problems, warnings, total };
 }
 
 // The rules for one page. `rel` uses forward slashes; `exists(target)` resolves a local href or src
@@ -378,6 +440,8 @@ function main() {
   }
   problems.push(...assetProblems());
   problems.push(...progressProblems(pagesHtml));
+  const quotes = quotationProblems(pagesHtml);
+  problems.push(...quotes.problems);
   problems.push(...topicMapProblems(readTopicMap(fs.readFileSync(path.join(root, 'assets', 'topics.js'), 'utf8')), fs.readFileSync(path.join(root, 'index.html'), 'utf8'), pagesHtml.map(([r]) => r)));
   const current = inventory(pagesHtml);
   const rel = path.relative(root, BASELINE);
@@ -397,6 +461,7 @@ function main() {
     for (const l of added) problems.push(`baseline: ${l} is not listed yet (run --write-baseline and commit the file)`);
   }
   console.log(`Checked ${pages.length} pages.`);
+  for (const w of quotes.warnings) console.log('  ! ' + w);
   if (problems.length) { for (const p of problems) console.log('  ✗ ' + p); process.exit(1); }
   console.log('OK');
 }

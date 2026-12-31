@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkPage, pageType, externalLoads, inventory, missingFromBaseline, notInBaseline, progressProblems, readTopicMap, topicMapProblems, hebrewProblems } from './check-site.mjs';
+import { checkPage, pageType, externalLoads, inventory, missingFromBaseline, notInBaseline, progressProblems, readTopicMap, topicMapProblems, hebrewProblems, quotationProblems, BOOK_VERSES } from './check-site.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
@@ -226,6 +226,8 @@ test('Hebrew: only in leaf lang="he" dir="rtl" elements that hold nothing else',
   const good = [
     '<p>1. <span lang="he" dir="rtl">שָׁלוֹם</span> (peace)</p>',
     '<p dir="rtl" lang="he" class="v">בָּרָא אֱלֹהִים׃</p>',
+    "<P LANG='he' DIR='rtl'>שלום&thinsp;&rlm;׀ תורה — …</P >",
+    '<p lang = "he" dir = "rtl">צ׳ רש״י עַל־פְּנֵי</p><p dir="ltr">x</p>',
     '<!-- שלום --><p lang="zh-CN">x</p><p lang="en" data-study>x</p><p lang="zh-CN" data-study>x</p>',
   ];
   for (const h of good) assert.deepEqual(hebrewProblems('x', h), [], h);
@@ -236,6 +238,16 @@ test('Hebrew: only in leaf lang="he" dir="rtl" elements that hold nothing else',
     ['<p lang="he" dir="rtl" title="שלום">שלום</p>', 'inside an attribute'],
     ['<p lang="he">שלום</p>', 'without dir="rtl"'],
     ['<html dir="rtl"><p>x</p></html>', 'dir="rtl" outside'],
+    ['<p dir = "rtl">x</p>', 'dir="rtl" outside'],
+    ['<p dir="auto">x</p>', 'dir="auto" outside'],
+    ['<p style="color:red;direction:rtl">x</p>', 'style attribute'],
+    ['<p>&#1513 x</p>', 'outside a lang="he"'],
+    ['<script>const w = "\\u05E9";</script>', 'outside a lang="he"'],
+    ['<style>p::before{content:"\\5E9"}</style>', 'outside a lang="he"'],
+    ['<!-- a --!><p>שלום</p>', 'outside a lang="he"'],
+    ['<p lang="en" lang="he" dir="rtl">שלום</p>', 'outside a lang="he"'],
+    ['<table><td lang="he" dir="rtl">שלום</td></table>', 'span, p or div'],
+    ['<p lang="he" dir="rtl">שלום', 'must be a leaf'],
     ['<p lang="he" dir="rtl"><b>שלום</b></p>', 'must be a leaf'],
     ['<p lang="he" dir="rtl">1 שלום</p>', 'only Hebrew'],
     ['<p lang="he" dir="rtl">(שלום)</p>', 'only Hebrew'],
@@ -244,6 +256,36 @@ test('Hebrew: only in leaf lang="he" dir="rtl" elements that hold nothing else',
   for (const [h, part] of bad) fires(hebrewProblems('x', h), part, h);
   fires(checkPage(PHASE, once(read(PHASE), '</body>', '<p>שלום</p></body>'), all), 'outside a lang="he"');
   assert.deepEqual(hebrewProblems('specimen', read('docs/authoring/specimens/hebrew.html')), []);
+});
+
+test('Bible quotations: counted per edition, each with a verse and its notice', () => {
+  const ESV = '<p data-notice="ESV">ESV, Crossway</p>', NASB = '<p data-notice="NASB1995">NASB, The Lockman Foundation</p>';
+  const v = (n, edition, book = 'Ps', lang = 'en') => Array.from({ length: n }, (_, i) => `<p lang="${lang}" data-study data-edition="${edition}" data-ref="${book} ${1 + Math.floor(i / 50)}:${1 + i % 50}">x</p>`).join('');
+  const run = (...pages) => quotationProblems(pages.map((h, i) => [`p${i}`, h]));
+  const good = run(v(399, 'ESV') + ESV, v(899, 'NASB1995') + NASB, v(2000, 'CUV1919', 'Ps', 'zh-CN'));
+  assert.deepEqual([good.problems, good.warnings, good.total], [[], [], { ESV: 399, NASB1995: 899 }]);
+  assert.deepEqual(run(v(500, 'ESV') + ESV).problems, []);
+  assert.equal(run(v(400, 'ESV') + ESV).warnings.length, 1);
+  assert.deepEqual(run(v(1000, 'NASB1995') + NASB).problems, []);
+  fires(run(v(501, 'ESV') + ESV).problems, 'ESV: 501 verses');
+  fires(run(v(300, 'ESV') + ESV, v(201, 'ESV') + ESV).problems, 'ESV: 501 verses', 'across pages');
+  fires(run(v(1001, 'NASB1995') + NASB).problems, 'NASB1995: 1001 verses');
+  fires(run(v(1, 'ESV')).problems, 'without its notice');
+  fires(run(v(1, 'ESV') + '<p data-notice="ESV"></p>').problems, 'without its notice', 'empty notice');
+  fires(run(v(1, 'ESV') + '<!--' + ESV + '-->').problems, 'without its notice', 'notice in a comment');
+  fires(run(v(1, 'ESV') + ESV, v(1, 'ESV')).problems, 'p1: quotes the ESV', 'notice on another page');
+  fires(run(v(1, 'ESV', 'Ruth') + ESV).problems, 'BOOK_VERSES');
+  fires(run(v(1, 'KJV')).problems, 'needs data-edition');
+  fires(run('<p lang="en" data-study>x</p>').problems, 'needs data-edition');
+  fires(run(v(1, 'ESV').replace(' data-study', '') + ESV).problems, 'needs data-study');
+  fires(run(v(1, 'ESV', 'Ps', 'zh-CN') + ESV).problems, 'needs lang="en"');
+  fires(run('<p lang="en" data-study data-edition="ESV" data-ref="Gen 1:1-3">x</p>' + ESV).problems, 'one verse');
+  BOOK_VERSES.Tst = 4;
+  try {
+    assert.deepEqual(run(v(2, 'ESV', 'Tst') + ESV).problems, []);
+    fires(run(v(3, 'ESV', 'Tst') + ESV).problems, '3 verses of Tst');
+    fires(run(v(4, 'NASB1995', 'Tst') + NASB).problems, '4 verses of Tst');
+  } finally { delete BOOK_VERSES.Tst; }
 });
 
 test('the command runs and checks when reached through a symlinked folder', () => {
