@@ -275,6 +275,7 @@ export function topicMapProblems(map, hub, pages) {
   const out = [], bad = m => out.push(`assets/topics.js: ${m}`);
   const both = o => !!(o && o['zh-CN'] && o.en);
   const have = new Set(pages);
+  hub = hub.replace(/<!--[\s\S]*?-->/g, '');
   const cats = map.categories || [], topics = map.topics || [];
   const dup = xs => [...new Set(xs.filter((x, i) => xs.indexOf(x) !== i))];
   if (!cats.length) bad('no categories');
@@ -284,8 +285,12 @@ export function topicMapProblems(map, hub, pages) {
   for (const d of dup(topics.map(t => t.key))) bad(`progress key ${d} is used twice`);
   // Hub sections: category id -> its cards (topic id -> card html).
   const sections = [...hub.matchAll(/<section class="category" data-category="([^"]+)"[^>]*>([\s\S]*?)<\/section>/g)]
-    .map(m => ({ id: m[1], cards: [...m[2].matchAll(/<article class="topic-card[^"]*"[^>]*data-topic-id="([^"]+)"[^>]*>([\s\S]*?)<\/article>/g)].map(c => ({ id: c[1], html: c[2] })) }));
+    .map(m => ({ id: m[1], head: (/<h2[^>]*>([\s\S]*?)<\/h2>/.exec(m[2]) || [])[1] || '', cards: [...m[2].matchAll(/<article class="topic-card[^"]*"[^>]*data-topic-id="([^"]+)"[^>]*>([\s\S]*?)<\/article>/g)].map(c => ({ id: c[1], html: c[2] })) }));
   if (sections.map(s => s.id).join() !== cats.map(c => c.id).join()) out.push(`index.html: category sections (${sections.map(s => s.id).join(', ')}) do not match assets/topics.js (${cats.map(c => c.id).join(', ')})`);
+  for (const s of sections) {
+    const c = cats.find(x => x.id === s.id);
+    if (c && both(c.title) && ['zh-CN', 'en'].some(l => !s.head.includes(`<span lang="${l}">${c.title[l]}</span>`))) out.push(`index.html: heading of section ${s.id} differs from its title in assets/topics.js`);
+  }
   const inSections = sections.reduce((n, s) => n + s.cards.length, 0);
   const allCards = (hub.match(/<article class="topic-card/g) || []).length;
   if (inSections !== allCards) out.push(`index.html: ${allCards - inSections} topic card(s) outside a category section or without data-topic-id`);
@@ -302,9 +307,14 @@ export function topicMapProblems(map, hub, pages) {
     if (cards.length !== 1) { out.push(`index.html: ${cards.length} cards for topic ${t.id} (expected 1)`); continue; }
     const card = cards[0];
     if (card.cat !== t.category) out.push(`index.html: card ${t.id} is under ${card.cat}, expected ${t.category}`);
-    const linked = card.html.includes(`href="topics/${t.id}/`);
-    if (t.status === 'ready' && !linked) out.push(`index.html: card ${t.id} does not link its topic`);
-    if (t.status === 'planned' && linked) out.push(`index.html: card ${t.id} links a planned topic`);
+    if (t.status === 'ready') {
+      const h3 = (/<h3[^>]*>([\s\S]*?)<\/h3>/.exec(card.html) || [])[1] || '';
+      if (!h3.includes(`<a href="${t.path}">`)) out.push(`index.html: the h3 of card ${t.id} does not link ${t.path}`);
+      if (!/\bdata-topic="/.test(card.html)) out.push(`index.html: card ${t.id} has no progress track`);
+    } else {
+      if (/<a\b/.test(card.html)) out.push(`index.html: card ${t.id} is planned and must not link anywhere`);
+      if (!['zh-CN', 'en'].every(l => card.html.includes(`<p class="status" lang="${l}">`))) out.push(`index.html: card ${t.id} is planned and needs a paired p.status`);
+    }
     const keys = new Set([...card.html.matchAll(/\bdata-topic="([^"]+)"/g)].map(m => m[1]).concat([...card.html.matchAll(/\bdata-phase="([^"/]+)\//g)].map(m => m[1])));
     for (const k of keys) if (k !== t.key) out.push(`index.html: card ${t.id} uses progress key ${k}, expected ${t.key}`);
   }

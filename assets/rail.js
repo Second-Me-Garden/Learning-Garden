@@ -207,7 +207,12 @@
     const el = document.querySelector('header.top .crumb.current[lang="' + l + '"]') || document.querySelector('header.top .crumb.current');
     return el ? el.textContent.trim() : '';
   }
-  try {
-    localStorage.setItem('lg-last', JSON.stringify({ href: m[1] + '/index.html', title: { 'zh-CN': title('zh-CN'), en: title('en') }, at: Date.now() }));
-  } catch (_) {}
+  function save() {
+    try {
+      localStorage.setItem('lg-last', JSON.stringify({ href: m[1] + '/index.html', title: { 'zh-CN': title('zh-CN'), en: title('en') }, at: Date.now() }));
+    } catch (_) {}
+  }
+  save();
+  // The Back button can restore this page without running the script again.
+  window.addEventListener('pageshow', e => { if (e.persisted) save(); });
 })();

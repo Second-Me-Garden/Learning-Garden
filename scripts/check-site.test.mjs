@@ -206,9 +206,14 @@ test('topic map: categories, cards, status and addresses', () => {
     ['section order', h => once(h, 'data-category="life"', 'data-category="other"'), 'do not match assets/topics.js'],
     ['card outside', h => once(h, '</body>', '<article class="topic-card" data-topic-id="ros2"></article></body>'), 'outside a category section'],
     ['unknown card', h => once(h, 'data-topic-id="hebrew"', 'data-topic-id="greek"'), 'card greek is not in'],
-    ['missing card', h => once(h, 'data-topic-id="hebrew"', 'data-topic-id="greek"'), '0 cards for topic hebrew'],
-    ['ready card without a link', h => h.replaceAll('href="topics/ros2/', 'href="topics/x/'), 'does not link its topic'],
-    ['planned card with a link', h => once(h, '<h3 id="t-he">', '<h3 id="t-he"><a href="topics/hebrew/index.html">x</a>'), 'links a planned topic'],
+    ['card in a comment', h => once(h, /<article class="topic-card planned"[\s\S]*?<\/article>/, '<!-- $& -->'.replace('$&', '<article class="topic-card" data-topic-id="hebrew"></article>')), '0 cards for topic hebrew'],
+    ['card twice', h => once(h, 'data-topic-id="hebrew"', 'data-topic-id="ros2"'), '2 cards for topic ros2'],
+    ['section heading', h => once(h, '<span lang="en">Life</span>', '<span lang="en">Living</span>'), 'heading of section life'],
+    ['ready card without a link', h => once(h, '<a href="topics/ros2/index.html">ROS 2</a>', 'ROS 2'), 'the h3 of card ros2'],
+    ['ready card with the wrong link', h => once(h, '<a href="topics/ros2/index.html">ROS 2</a>', '<a href="topics/quantum/index.html">ROS 2</a>'), 'the h3 of card ros2'],
+    ['ready card without a track', h => once(h, 'data-topic="ros2"', 'data-x="ros2"'), 'card ros2 has no progress track'],
+    ['planned card without a status', h => once(h, '<p class="status" lang="en">', '<p lang="en">'), 'paired p.status'],
+    ['planned card with a link', h => once(h, '<h3 id="t-he">', '<h3 id="t-he"><a href="./topics/hebrew/index.html">x</a>'), 'must not link anywhere'],
     ['progress key', h => once(h, 'data-topic="ros2"', 'data-topic="ros"'), 'uses progress key ros,'],
   ];
   for (const [label, mutate, part] of page) fires(run(undefined, mutate), part, label);
