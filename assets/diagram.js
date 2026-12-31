@@ -213,22 +213,38 @@
     });
 
     // The width changed just after the reader scrolled or pressed a key. Moving the page now, by this script or by the
-    // browser's own correction, would stop a smooth scroll half-way. So measure, wait three frames, and put the text
-    // back only if the page stood still, that is if the scrolling was over (and not still to come, after a key).
+    // browser's own correction, would stop a smooth scroll half-way. So measure, wait, and put the text
+    // back only if the page stood still, that is if the scrolling was over. A smooth scroll can start late after a key,
+    // and pauses at the turn for some frames (3, measured), which are long on a busy machine: so count frames and time,
+    // and allow a key's or the wheel's scroll its full length (230 ms, measured).
+    const FRAMES = 6, STILL = 150, SMOOTH = 500;
     let turn = null, last = -1000, asked = -1000;   // when the page last scrolled, and when the reader last asked it to
-    function scrolling() { return performance.now() - Math.max(last, asked) < 150; }
+    // Time alone will not do: on a slow phone the new layout alone takes longer. So count the frames drawn since, too.
+    let busy = 0;
+    function stir() { if (!busy) requestAnimationFrame(tick); busy = FRAMES; }
+    function tick() { if (--busy) requestAnimationFrame(tick); }
+    function scrolling() { const now = performance.now(); return busy > 0 || now - last < STILL || now - asked < SMOOTH; }
+    // The new layout is shorter and the browser cut the position off at its end: that is no scrolling.
+    function cut() {
+      const y = window.scrollY, end = document.documentElement.scrollHeight - window.innerHeight;
+      if (!turn || y >= turn.y - 1 || y < end - 1) return false;
+      turn.y = known = y;
+      return true;
+    }
     function settle() {
       const root = document.documentElement, owed = turn && Math.abs(window.scrollY - turn.y) <= 1 ? turn.owed : 0;
       root.style.overflowAnchor = 'none';
       const mine = turn = { owed: owed + measure(true), y: window.scrollY };
-      let frames = 3;
+      known = mine.y;   // cut off already, perhaps: its scroll event is still to come
+      const from = performance.now();
+      let frames = 0;
       requestAnimationFrame(function wait() {
         if (turn !== mine) return;
-        const still = Math.abs(window.scrollY - mine.y) <= 1;
-        if (still && --frames > 0) { requestAnimationFrame(wait); return; }
+        const still = Math.abs(window.scrollY - mine.y) <= 1 || cut();
+        const now = performance.now();
+        if (still && (++frames < FRAMES || now - from < STILL || now - asked < SMOOTH)) { requestAnimationFrame(wait); return; }
         turn = null;
-        if (still && asked > last) { if (hub) note(); }
-        else if (still && on) {
+        if (still && on) {
           if (places.length) hold();
           else if (Math.abs(mine.owed) > 0.5 && window.scrollY > 1) { window.scrollBy({ top: mine.owed, behavior: 'instant' }); known = window.scrollY; }
         }
@@ -275,11 +291,18 @@
       requestAnimationFrame(() => { if (Math.abs(window.scrollY - known) <= 1) restore(); });   // once more, for text that settled late
     }
     window.addEventListener('scroll', () => {
-      if (Math.abs(window.scrollY - known) <= 1 || window.innerWidth !== width) return;   // this script's own, or a new width's
+      if (Math.abs(window.scrollY - known) <= 1 || window.innerWidth !== width || cut()) return;   // this script's own, or a new width's
       last = performance.now();
+      stir();
       if (hub) { update(); note(); }   // docked or not is settled first
     }, { passive: true });
-    for (const type of ['keydown', 'wheel', 'touchmove']) window.addEventListener(type, () => { asked = performance.now(); }, { passive: true });   // the scroll event comes a frame later
+    // The scroll event comes a frame later. Zooming (Ctrl with + or - or the wheel) changes the width and scrolls nothing.
+    const KEYS = [' ', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'];
+    for (const type of ['keydown', 'wheel', 'touchmove']) window.addEventListener(type, e => {
+      if (type === 'keydown' ? !KEYS.includes(e.key) : e.ctrlKey) return;
+      asked = performance.now();
+      stir();
+    }, { passive: true });
     // Something above grew or shrank by itself, such as the "continue" line on coming back from a lesson.
     if (hub && window.ResizeObserver) new ResizeObserver(() => {
       if (places.length && window.innerWidth === width && !turn && !scrolling()) restore();

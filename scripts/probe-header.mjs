@@ -9,14 +9,16 @@
 //   width-change-docked           a window narrowed from 1000 to 700 px keeps the text being read in view
 //   rotate-docked (body.hub only) a phone turned round (844 by 390 to 390 by 844) does too, after a language switch
 //   drag-narrower (body.hub only) many small width changes in a row do not add up
-//   turn-while-scrolling, scroll-after-turn, end-then-turn, top-then-turn, home-key-then-turn (body.hub only)
+//   turn-while-scrolling, scroll-after-turn, end-then-turn, top-then-turn, home-key-then-turn,
+//   put-back-late, put-back-late-slow (body.hub only; the second with a layout that takes 600 ms, as on a slow phone)
 //                                 putting the text back never undoes or stops the reader's own scroll
 //   way-in-still-plays            no inline animation or measuring class is left behind
 //   hub-*                         on the real home page, at four depths: a window dragged narrower, then wider again after a
 //                                 pause, from one column and from two; two columns turned to one and back (1180 by 820 and 820 by 1180);
 //                                 and widths that pass without a resize event of their own, where the page is cut shorter;
 //                                 a phone turned the moment a scroll ends, the way back to the top right after a
-//                                 turn, a line that appears above the text, and a very wide window (2560 px) made narrow
+//                                 turn, a line that appears above the text, a very wide window (2560 px) made narrow,
+//                                 a zoom key (Ctrl and +) with the new width right after it, and a tablet turned as a scroll ends
 // Run it after any change to headerDock or to the header's styles or markup. Needs Node 22 (built-in WebSocket) and
 // the browser that scripts/lib/browser.sh finds.
 //
@@ -28,7 +30,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 8 + 11;
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 10 + 14;
 const work = join(ROOT, '.renders'), page = join(work, 'header-fixture.html');
 mkdirSync(work, { recursive: true });
 writeFileSync(page, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -148,6 +150,13 @@ async function probe(cdp, W) {
       for (const type of ['rawKeyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: 'Home', code: 'Home', windowsVirtualKeyCode: 36 });
       await size(...to); await sleep(100);
       r = { pushes: await js('pushes'), y: await js('scrollY') }; await sleep(600); result(r.pushes === 0, 'home-key-then-turn', r);
+      // A smooth scroll pauses for some frames at the turn: only a longer rest means that it is over.
+      for (const [name, slow] of [['put-back-late', 0], ['put-back-late-slow', 600]]) {
+        await size(...from); await sleep(400); await js('T.go(1500)'); await sleep(500);
+        await js(`window.pushedAt = 0, window.scrollBy = function () { pushedAt = pushedAt || performance.now(); return realScrollBy.apply(window, arguments); }, window.onTurn = () => { const t = performance.now(); while (performance.now() - t < ${slow}); window.turnedAt = performance.now(); pushedAt = 0; }, 0`);
+        await steps(3); await size(...to); await sleep(600 + slow);
+        r = { after: Math.round(await js('pushedAt && pushedAt - turnedAt')) }; result(r.after >= 120, name, r);
+      }
     }
     await js('T.go(0)'); await sleep(700);
   }
@@ -159,7 +168,7 @@ async function probe(cdp, W) {
 async function probeHub(cdp) {
   const js = async expression => { const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
   const size = (width, height) => cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-  const worst = { 'hub-drag-narrower': [], 'hub-drag-wider': [], 'hub-drag-out-of-two-columns': [], 'hub-drag-into-two-columns': [], 'hub-widths-without-event': [], 'hub-two-columns-to-one': [], 'hub-one-column-to-two': [], 'hub-turn-at-scroll-end': [], 'hub-top-after-turn': [], 'hub-line-appears': [], 'hub-very-wide': [] };
+  const worst = { 'hub-drag-narrower': [], 'hub-drag-wider': [], 'hub-drag-out-of-two-columns': [], 'hub-drag-into-two-columns': [], 'hub-widths-without-event': [], 'hub-two-columns-to-one': [], 'hub-one-column-to-two': [], 'hub-turn-at-scroll-end': [], 'hub-top-after-turn': [], 'hub-line-appears': [], 'hub-very-wide': [], 'hub-zoom-key-narrower': [], 'hub-zoom-key-wider': [], 'hub-two-columns-at-scroll-end': [] };
   const read = async (part, x) => {   // go there and take hold of the text at the reading line
     await js(`scrollTo({ top: ${part} * (document.documentElement.scrollHeight - innerHeight), behavior: 'instant' })`); await sleep(500); await hold(part, x);
   };
@@ -191,6 +200,12 @@ async function probeHub(cdp) {
     await size(390, 844); await sleep(200); await read(part, [0.5]);
     await js('(() => { const line = document.getElementById("continue"); line.textContent = "A first lesson to go on with"; line.hidden = false; })()');
     await moved('hub-line-appears'); await js('document.getElementById("continue").hidden = true');
+    const zoom = async () => { for (const type of ['rawKeyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: '=', code: 'Equal', modifiers: 2, windowsVirtualKeyCode: 187 }); };
+    await size(1200, 800); await sleep(200); await read(part, [0.5, 0.28]); await zoom(); await size(960, 800); await moved('hub-zoom-key-narrower');
+    await size(960, 800); await sleep(200); await read(part, [0.5]); await zoom(); await size(1200, 800); await moved('hub-zoom-key-wider');
+    await size(820, 1180); await sleep(200); await read(part, [0.5]);
+    await js(`(async () => { for (let i = 0; i < 3; i++) { scrollBy({ top: 40, behavior: 'instant' }); await new Promise(requestAnimationFrame); } })()`); await hold(part, [0.5]);
+    await size(1180, 820); await moved('hub-two-columns-at-scroll-end');
     await size(844, 390); await sleep(200); await read(part, [0.5]);
     await js(`(async () => { for (let i = 0; i < 3; i++) { scrollBy({ top: 40, behavior: 'instant' }); await new Promise(requestAnimationFrame); } })()`); await hold(part, [0.5]);
     await size(390, 844); await moved('hub-turn-at-scroll-end');
