@@ -289,6 +289,12 @@ test('Bible quotations: counted per edition, each with a verse and its notice', 
   fires(run(v(1, 'ESV') + '<template>' + ESV + '</template>').problems, 'without its notice', 'template');
   fires(run(v(1, 'ESV') + '<p lang="zh-CN" data-notice="ESV">Crossway</p>').problems, 'without its notice in en', 'one language only');
   assert.deepEqual(run(v(1, 'ESV') + '<p lang="zh-CN" data-notice="ESV">Crossway</p><p lang="en" data-notice="ESV">Crossway</p><wbr hidden>').problems, []);
+  fires(run(v(1, 'ESV') + '<p lang="en" data-notice="ESV">Crossway</p>').problems, 'without its notice in zh-CN', 'English only');
+  fires(run(v(1, 'ESV') + '<p lang="EN" data-notice="ESV">Crossway</p>').problems, 'without its notice in zh-CN', 'upper-case language');
+  for (const t of ['title', 'textarea', 'iframe', 'dialog']) fires(run(v(1, 'ESV') + `<${t}>${ESV}</${t}>`).problems, 'without its notice', t);
+  fires(run(v(1, 'ESV') + '<div hidden/>' + ESV + '</div>').problems, 'without its notice', 'a slash does not close a div');
+  for (const h of ['<wbr hidden>', '<svg><path hidden /></svg>', '<html lang="zh-CN">', '<p lang="zh-CN">x</p>']) assert.deepEqual(run(h + v(1, 'ESV') + ESV).problems, [], h);
+  assert.deepEqual(run(v(1, 'ESV') + '<p lang="en" data-study data-edition="ESV" data-ref="Ps 1:1" data-notice="ESV">Crossway</p>').problems, []);
   fires(run(v(1, 'ESV') + '<noscript>' + ESV + '</noscript>').problems, 'without its notice', 'noscript');
   fires(run('<textarea><!--</textarea>' + v(501, 'ESV') + ESV + '<textarea>--></textarea>').problems, 'ESV: 501 verses', 'comment marks in a textarea');
   fires(run('<!-->' + v(501, 'ESV') + ESV + '<!-- x -->').problems, 'ESV: 501 verses', 'after an empty comment');

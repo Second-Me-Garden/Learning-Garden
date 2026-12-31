@@ -182,10 +182,11 @@ function visibleMarkup(html, otherLang) {
   for (const m of html.matchAll(TAGS)) {
     if (m.index < at || m[1]) continue;
     const a = attributes(m[3]);
-    const other = a.lang === otherLang && !('data-study' in a) && m[2].toLowerCase() !== 'html';
-    if (!other && !/^(template|title|textarea|noscript)$/i.test(m[2]) && !('hidden' in a) && !/display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style || '')) continue;
+    const other = (a.lang || '').toLowerCase() === otherLang.toLowerCase() && !('data-study' in a) && m[2].toLowerCase() !== 'html';
+    if (!other && !/^(template|title|textarea|noscript|iframe)$/i.test(m[2]) && !(/^dialog$/i.test(m[2]) && !('open' in a)) && !('hidden' in a) && !/display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style || '')) continue;
     out += html.slice(at, m.index);
-    at = /^(input|img|br|hr|link|meta|wbr)$/i.test(m[2]) || m[3].endsWith('/') ? m.index + m[0].length : elementEnd(html, m.index, m[2]);
+    // A closing slash ends SVG elements only; HTML ignores it.
+    at = /^(input|img|br|hr|link|meta|wbr)$/i.test(m[2]) || (m[3].endsWith('/') && /^(path|circle|ellipse|rect|line|polyline|polygon|use|image|stop|g)$/i.test(m[2])) ? m.index + m[0].length : elementEnd(html, m.index, m[2]);
   }
   return out + html.slice(at);
 }

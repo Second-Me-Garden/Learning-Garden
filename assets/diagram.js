@@ -124,9 +124,13 @@
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     // The room the header takes in the page: down to what follows it, less that element's own top margin, which
     // stays. (Header height plus margin would count a collapsed margin twice, as on the hub.)
-    function room() {
+    function follower() {
       let next = header.nextElementSibling;
       while (next && (next.classList.contains('rail') || !next.getClientRects().length)) next = next.nextElementSibling;
+      return next;
+    }
+    function room() {
+      const next = follower();
       if (!next) return header.offsetHeight;
       return next.getBoundingClientRect().top - parseFloat(getComputedStyle(next).marginTop) - spacer.getBoundingClientRect().top;
     }
@@ -142,17 +146,24 @@
       SHOW = top + h / 2 + GAP; HIDE = top + h / 2 - GAP;
       document.body.classList.remove('measuring');
     }
-    let width = window.innerWidth;
+    let width = window.innerWidth, pending = false;
     function measure() {
       width = window.innerWidth;
+      if (leaving) { pending = true; return; }   // half-way through the way out: read it when that ends
       if (!on) { readRest(); return; }
       // Docked: put the header back for the reading, then dock it again without playing the way in.
+      // The browser gives up its own scroll anchoring over this, so keep what is being read in place by hand.
+      const next = follower(), root = document.documentElement, was = next && next.getBoundingClientRect().top;
+      root.style.overflowAnchor = 'none';
       header.style.animation = 'none';
       document.body.classList.remove('scrolled');
       readRest();
       document.body.classList.add('scrolled', 'measuring');
       void header.offsetHeight;
       document.body.classList.remove('measuring');
+      const moved = next ? next.getBoundingClientRect().top - was : 0;
+      if (Math.abs(moved) > 0.5) window.scrollBy({ top: moved, behavior: 'instant' });
+      root.style.overflowAnchor = '';
     }
     function update() {
       const y = window.scrollY;
@@ -178,7 +189,7 @@
         if (!reduce) {
           document.body.classList.add('leaving');
           if (leaving) clearTimeout(leaving);
-          leaving = setTimeout(() => { leaving = null; document.body.classList.remove('leaving'); }, OUT_MS);
+          leaving = setTimeout(() => { leaving = null; document.body.classList.remove('leaving'); if (pending) { pending = false; measure(); } }, OUT_MS);
         }
       }
     }
@@ -186,7 +197,8 @@
     measure();
     // Only the width changes the header; a phone's address bar changes the height all the time.
     window.addEventListener('resize', () => { if (window.innerWidth !== width) measure(); });
-    document.addEventListener('lg-lang', measure);
+    // Two frames later: the browser first settles the scroll position for the other language's text.
+    document.addEventListener('lg-lang', () => requestAnimationFrame(() => requestAnimationFrame(measure)));
     window.addEventListener('scroll', onScroll, { passive: true });
     update();
   }
