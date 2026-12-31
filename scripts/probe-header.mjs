@@ -6,6 +6,7 @@
 //   height-change-docked          a phone's address bar hiding replays and moves nothing
 //   language-docked               the text being read stays where it is
 //   language-/width-on-the-way-out  no half-way height is stored, and the content is at once where it stays
+//   width-change-docked (1000 px)  crossing the 800 px breakpoint keeps the text being read in view
 //   way-in-still-plays            no inline animation or measuring class is left behind
 // Run it after any change to headerDock or to the header's styles or markup. Needs Node 22 (built-in WebSocket) and
 // the browser that scripts/lib/browser.sh finds.
@@ -18,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7;
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 1;
 const work = join(ROOT, '.renders'), page = join(work, 'header-fixture.html');
 mkdirSync(work, { recursive: true });
 writeFileSync(page, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -26,7 +27,7 @@ writeFileSync(page, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <header class="top"><a class="brand" href="#"><span class="mark" aria-hidden="true"><img src="../assets/brand/symbol.svg" alt=""></span><span class="wordmark">Learning Garden</span></a>
 <a class="crumb" href="#">Topic</a><span class="crumb current" lang="zh-CN">Short</span><span class="crumb current" lang="en">A long lesson title that needs a second line on every phone, and on a desktop window too when it goes on and on like this one does, to its end</span>
 <span class="spacer"></span><button class="lang" type="button">EN</button><button class="theme" type="button">o</button></header><h1>Fixture</h1>
-${Array.from({ length: 80 }, (_, i) => `<p>Paragraph ${i}, the same in both languages.</p>`).join('\n')}
+${Array.from({ length: 80 }, (_, i) => `<p>Paragraph ${i}, the same in both languages. ${'It is long enough to wrap, and to take more lines in a narrow window. '.repeat(5)}</p>`).join('\n')}
 </div><script src="../assets/diagram.js"></script></body></html>`);
 
 // Runs in the page.
@@ -39,6 +40,7 @@ function helpers() {
   document.addEventListener('animationstart', e => { if (e.target === H) plays++; });
   window.T = {
     go: y => scrollTo({ top: y, behavior: 'instant' }), docked, lang: l => LG.set(l),
+    textAt: () => read.text() + scrollY,
     leaving: () => document.body.classList.contains('leaving'),
     // start() notes read[name] and follows it on every frame until stop() returns the largest distance.
     // With last=true the distance is taken from where it ends up, not from where it began.
@@ -52,13 +54,14 @@ function helpers() {
 const browser = execFileSync('sh', ['-c', '. "$1"; lg_browser', 'sh', join(ROOT, 'scripts/lib/browser.sh')], { encoding: 'utf8' }).trim();
 const profile = mkdtempSync(join(tmpdir(), 'lg-header-'));
 const chrome = spawn(browser, ['--headless=new', '--disable-gpu', '--no-sandbox', '--hide-scrollbars', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+const ended = new Promise(r => { chrome.once('exit', r); chrome.once('error', r); });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let passed = 0, failed = 0;
 
 async function connect() {
   const base = await new Promise((ok, no) => {
     let log = '';
-    chrome.on('exit', () => no(new Error('the browser ended early')));
+    ended.then(() => no(new Error('the browser did not start or ended early')));
     chrome.stderr.on('data', d => { log += d; const m = /ws:\/\/([^/]+)\//.exec(log); if (m) ok(m[1]); });
     setTimeout(() => no(new Error('the browser did not start')), 20000).unref();
   });
@@ -104,18 +107,25 @@ async function probe(cdp, W) {
     r = { leaving, ...await js('T.stop(true)'), ...await js('T.height()') };
     result(leaving && r.moved <= 1 && Math.abs(r.stored - r.real) <= 0.5, `${name}-on-the-way-out`, r);
   }
+  if (W === 1000) {
+    await fresh(); await scroll(900, true); await js('T.go(T.textAt() - 90)'); await sleep(700);
+    await js('T.start("text")'); await size(700, 800); await sleep(600);
+    r = await js('T.stop()'); result(r.moved <= 120, 'width-change-docked', r);
+    await js('T.go(0)'); await sleep(700);
+  }
   await scroll(900, true); await sleep(60);
   r = await js('T.rest()'); result(r.animations > 0 && !r.inline && !r.measuring, 'way-in-still-plays', r);
 }
 
+let close = () => chrome.kill();
 try {
   const cdp = await connect();
+  close = () => cdp('Browser.close');   // a clean end also ends its helper processes
   await cdp('Page.enable');
   for (const W of WIDTHS) await probe(cdp, W);
 } catch (e) { failed++; console.log(`FAIL ${e.message}`); }
-chrome.removeAllListeners('exit');
-const gone = new Promise(r => chrome.once('exit', r)); chrome.kill(); await gone;
+close(); setTimeout(() => chrome.kill('SIGKILL'), 5000).unref(); await ended;
 // The browser's helper processes may still be writing for a moment; a leftover temporary folder is no test failure.
 try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch (e) { console.error(`left behind: ${profile}`); }
-console.log(`header probe: ${passed} of ${WIDTHS.length * CASES} passed, ${failed} failed`);
-process.exit(failed || passed !== WIDTHS.length * CASES ? 1 : 0);
+console.log(`header probe: ${passed} of ${CASES} passed, ${failed} failed`);
+process.exit(failed || passed !== CASES ? 1 : 0);
