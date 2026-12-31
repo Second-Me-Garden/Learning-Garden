@@ -107,8 +107,8 @@ const decodeEscapes = s => s
 // pass from the left as a browser reads it: "<!--" or an apostrophe inside a script must not hide what follows.
 export function splitPage(html) {
   const code = [];
-  const markup = html.replace(/<!--[\s\S]*?--!?>|(<(script|style)\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)(<\/\2\s*>)/gi, (m, open, tag, body, close) => {
-    if (!open) return '';
+  const markup = html.replace(/<!--(?:-?>|[\s\S]*?--!?>)|<title\b[^>]*>[\s\S]*?<\/title\s*>|(<(script|style)\b(?:[^>"']|"[^"]*"|'[^']*')*>)([\s\S]*?)(<\/\2\s*>)|<[a-z](?:[^>"']|"[^"]*"|'[^']*')*>/gi, (m, open, tag, body, close) => {
+    if (!open) return m.startsWith('<!--') ? '' : m;   // a title or an ordinary tag stays: "<!--" in it is text
     code.push([tag.toLowerCase(), body]);
     return open + close;
   });
@@ -164,23 +164,39 @@ export const EDITIONS = {
 // Verses and chapters per book, English numbering. A quotation from a book that is not here fails until it is added.
 export const BOOKS = { Gen: { verses: 1533, chapters: 50 }, Ps: { verses: 2461, chapters: 150 } };
 const LONGEST_CHAPTER = 176;   // Psalm 119
-// The visible text of the element opening at `at` (nested elements of the same name included); '' when hidden.
-function elementText(html, at, tag, a) {
-  if ('hidden' in a || /display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style || '')) return '';
+const TAGS = /<(\/?)([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+// Where the element whose opening tag starts at `at` ends (nested elements of the same name included).
+function elementEnd(html, at, tag) {
   let depth = 0;
-  for (const m of html.slice(at).matchAll(new RegExp(`<(/?)${tag}\\b(?:[^>"']|"[^"]*"|'[^']*')*>`, 'gi'))) {
+  for (const m of html.slice(at).matchAll(TAGS)) {
+    if (m[2].toLowerCase() !== tag.toLowerCase()) continue;
     depth += m[1] ? -1 : 1;
-    if (!depth) return html.slice(at, at + m.index).replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, ' ');
+    if (!depth) return at + m.index + m[0].length;
   }
-  return '';
+  return html.length;
+}
+// The markup without what a reader never sees: templates, and elements hidden by attribute or inline style.
+function visibleMarkup(html) {
+  let out = '', at = 0;
+  for (const m of html.matchAll(TAGS)) {
+    if (m.index < at || m[1]) continue;
+    const a = attributes(m[3]);
+    if (m[2].toLowerCase() !== 'template' && !('hidden' in a) && !/display\s*:\s*none|visibility\s*:\s*hidden/i.test(a.style || '')) continue;
+    out += html.slice(at, m.index);
+    at = /^(input|img|br|hr|link|meta)$/i.test(m[2]) ? m.index + m[0].length : elementEnd(html, m.index, m[2]);
+  }
+  return out + html.slice(at);
 }
 export function quotationProblems(pagesHtml) {
   const problems = [], warnings = [], total = {}, books = {};
   for (const [rel, raw] of pagesHtml) {
-    const html = splitPage(raw).markup, used = new Set(), notices = {};
+    const html = splitPage(raw).markup, seen = visibleMarkup(html), used = new Set(), notices = {};
+    for (const m of seen.matchAll(TAGS)) {
+      const name = m[1] ? undefined : attributes(m[3])['data-notice'];
+      if (name !== undefined) notices[name] = (notices[name] || '') + seen.slice(m.index, elementEnd(seen, m.index, m[2])).replace(TAGS, ' ');
+    }
     for (const m of html.matchAll(/<([a-zA-Z][\w-]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/g)) {
       const a = attributes(m[2]);
-      if ('data-notice' in a) notices[a['data-notice']] = (notices[a['data-notice']] || '') + elementText(html, m.index, m[1], a);
       if (!('data-study' in a) && !('data-edition' in a) && !('data-ref' in a)) continue;
       const name = a['data-edition'], ed = Object.hasOwn(EDITIONS, name ?? '') ? EDITIONS[name] : null, ref = /^([1-3]?[A-Z][a-z]+) (\d+):(\d+)$/.exec(a['data-ref'] || '');
       if (!('data-study' in a)) problems.push(`${rel}: a quoted verse needs data-study: ${m[0]}`);

@@ -284,6 +284,11 @@ test('Bible quotations: counted per edition, each with a verse and its notice', 
   fires(run('<script>a = "<!--"</script>' + v(501, 'ESV') + ESV + '<script>b = "-->"</script>').problems, 'ESV: 501 verses', 'comment marks in scripts');
   assert.deepEqual(run(v(1, 'ESV') + '<div data-notice="ESV"><div>ESV</div>Crossway</div>').problems, []);
   fires(run(v(1, 'ESV') + '<p data-notice="ESV" hidden>Crossway</p>').problems, 'without its notice', 'hidden notice');
+  fires(run(v(1, 'ESV') + '<div hidden><p>' + ESV + '</p></div>').problems, 'without its notice', 'hidden parent');
+  fires(run(v(1, 'ESV') + '<div data-notice="ESV">x<span style="display:none">Crossway</span></div>').problems, 'without its notice', 'hidden child');
+  fires(run(v(1, 'ESV') + '<template>' + ESV + '</template>').problems, 'without its notice', 'template');
+  fires(run('<!-->' + v(501, 'ESV') + ESV + '<!-- x -->').problems, 'ESV: 501 verses', 'after an empty comment');
+  fires(run('<title>a <!-- b</title><p title="<!--">x</p>' + v(501, 'ESV') + ESV + '<p title="-->">x</p>').problems, 'ESV: 501 verses', 'comment marks in attributes');
   fires(run(v(1, 'ESV') + '<p data-notice="ESV"><a title="Crossway">x</a></p>').problems, 'without its notice', 'title only');
   fires(run('<p lang="en" data-study data-edition="ESV" data-ref="Gen 999:1">x</p>' + ESV).problems, 'no such verse');
   fires(run(v(1, 'constructor')).problems, 'needs data-edition');

@@ -29,7 +29,7 @@ for rel in "$@"; do
     dom=$("$CH" --headless=new --disable-gpu --no-sandbox --hide-scrollbars --force-prefers-reduced-motion --window-size=1600,1000 --virtual-time-budget=30000 --dump-dom "file://$copy" 2>/dev/null || true)
     case "$dom" in
       *LGPROBE\ no-rail*) case "$rel" in */lab-setup/*) ;; *) echo "$rel $lang LGPROBE MISSING lesson without a rail" >> "$OUTF" ;; esac ;;
-      *'id="lgprobe"'*) ;;
+      *'LGPROBE ok'*|*'LGPROBE MISMATCH'*) ;;
       *) echo "$rel $lang LGPROBE MISSING no result" >> "$OUTF" ;;
     esac
     printf '%s' "$dom" | grep -o 'LGPROBE [^<]*' | sed "s#^#$rel $lang #" >> "$OUTF" || true

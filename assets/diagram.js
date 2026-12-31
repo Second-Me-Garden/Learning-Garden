@@ -122,11 +122,23 @@
     header.parentNode.insertBefore(spacer, header);
     let on = false, leaving = null;
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // The room the header takes in the page: down to what follows it, less that element's own top margin, which
+    // stays. (Header height plus margin would count a collapsed margin twice, as on the hub.)
+    function room() {
+      let next = header.nextElementSibling;
+      while (next && (next.classList.contains('rail') || !next.getClientRects().length)) next = next.nextElementSibling;
+      if (!next) return header.offsetHeight;
+      return next.getBoundingClientRect().top - parseFloat(getComputedStyle(next).marginTop) - spacer.getBoundingClientRect().top;
+    }
     function measure() {
-      if (on) return;
-      const h = header.offsetHeight, top = header.getBoundingClientRect().top + window.scrollY;
-      document.documentElement.style.setProperty('--top-h', h + 'px');
+      const docked = on;
+      if (docked) document.body.classList.remove('scrolled');   // a turned phone: measure the header at its new width
+      document.documentElement.style.removeProperty('--rest-h');
+      const h = header.offsetHeight, top = spacer.getBoundingClientRect().top + window.scrollY;
+      document.documentElement.style.setProperty('--top-h', room() + 'px');
+      document.documentElement.style.setProperty('--rest-h', h + 'px');
       SHOW = top + h / 2 + GAP; HIDE = top + h / 2 - GAP;
+      if (docked) document.body.classList.add('scrolled');
     }
     function update() {
       const y = window.scrollY;
@@ -135,10 +147,11 @@
         if (leaving) { clearTimeout(leaving); leaving = null; document.body.classList.remove('leaving'); }
         // morph in from wherever the bar actually is right now
         header.style.setProperty('--top-from', Math.min(header.getBoundingClientRect().top, 12) + 'px');
-        // The spacer takes exactly the room the header leaves, its margin included, so the page does not move
+        // The spacer takes exactly the room the header leaves, so the page does not move
         // and a heading just jumped to stays clear of the pill. Measured now, because the title may have wrapped
         // since the page loaded, and set before the class, so no layout in between shifts the scroll position.
-        document.documentElement.style.setProperty('--top-h', (header.offsetHeight + parseFloat(getComputedStyle(header).marginBottom)) + 'px');
+        document.documentElement.style.setProperty('--top-h', room() + 'px');
+        document.documentElement.style.setProperty('--rest-h', header.offsetHeight + 'px');
         document.body.classList.add('scrolled');
       } else if (on && y < HIDE) {
         on = false;
