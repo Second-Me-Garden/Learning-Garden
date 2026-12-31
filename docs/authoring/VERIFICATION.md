@@ -42,8 +42,8 @@ never inside `topics/` or `assets/`.
 5. After a change to `assets/rail.js`, `style.css` or the lesson header: `sh scripts/probe-rail.sh` must end
    with exit code 0, `mismatch=0` and `missing=0`. All pages take a few minutes; to split them, pass page paths
    and give each part its own copy of the repository, and keep each part's exit code (a pipe hides it).
-   After a change to the header or its docking in `assets/diagram.js`: `node scripts/probe-header.mjs` (about 30
-   seconds) must exit 0. It uses a fixture page, so it does not replace looking at real pages.
+   After a change to the header or its docking in `assets/diagram.js`: `node scripts/probe-header.mjs` (about a
+   minute) must exit 0. It uses a fixture page and the home page, so it does not replace looking at the other pages.
 6. Facts: every number on a page is traceable to the page's own lab output or a named primary source at the
    pinned version in the topic's syllabus; a version pin is fetched live (release page, tag list, registry)
    before it is written down; a claim that could not be checked is marked for the reviewer, never smoothed

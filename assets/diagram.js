@@ -195,9 +195,10 @@
         document.body.classList.remove('scrolled');
         if (late) {
           clearTimeout(late); late = null;
-          document.documentElement.style.overflowAnchor = 'none';
+          const style = document.documentElement.style, anchor = style.overflowAnchor;
+          style.overflowAnchor = 'none';
           readRest();
-          document.documentElement.style.overflowAnchor = '';
+          style.overflowAnchor = anchor;
         }
         if (!reduce) {
           document.body.classList.add('leaving');
@@ -211,15 +212,10 @@
     // Only the width changes the header; a phone's address bar changes the height all the time.
     window.addEventListener('resize', () => {
       if (window.innerWidth === width) return;
-      // While this script keeps the place, the browser must not adjust it too: that looks like the reader scrolling.
-      if (places.length) {
-        document.documentElement.style.overflowAnchor = 'none';
-        clearTimeout(anchoring); anchoring = setTimeout(() => { document.documentElement.style.overflowAnchor = ''; }, 300);
-      }
       const y = window.scrollY, end = document.documentElement.scrollHeight - window.innerHeight;
       // Elsewhere than noted: the reader jumped in this very frame. Not so when a shorter page cut the position off
       // (a script's jump to the end of a page that shrinks in this frame looks the same; no page here does that).
-      if (Math.abs(y - known) > 1 && !(y < known && y >= end - 1)) places = [];
+      if (Math.abs(y - known) > 1 && !(y < known && y >= end - 1)) keep([]);
       if (on && scrolling()) { width = window.innerWidth; measureLater(); return; }
       measure();
       if (hub) hold();
@@ -231,17 +227,24 @@
     // After each scroll, note what is at the reading line and how far down it the line is; put that back afterwards.
     const hub = document.body.classList.contains('hub');
     const LINE = 100, BLOCKS = 'p,li,h1,h2,h3,h4,pre,tr,figcaption,summary,dt,dd,svg';
-    let places = [], noting = null, anchoring = null;
+    let places = [], noting = null;
+    // One of the two keeps the place, never both: the browser's correction, which can come before the resize event,
+    // would look like the reader scrolling. While nothing is noted it is the browser's turn.
+    function keep(list) { places = list; document.documentElement.style.overflowAnchor = list.length ? 'none' : ''; }
     function note() {
-      places = [];
+      const found = [];
+      last = -1000;   // the scrolling is over
+      keep([]);
       known = window.scrollY;
       if (!on) return;   // at the top there is nothing to keep
-      for (let y = LINE; y <= LINE + 200 && places.length < 3; y += 20) {
-        const hit = document.elementFromPoint(window.innerWidth / 2, y), el = hit && hit.closest(BLOCKS);
-        if (!el || el.closest('header.top, .rail') || places.some(p => p.el === el)) continue;
+      for (let y = LINE; y <= LINE + 200 && found.length < 3; y += 20) {
+        // The middle first, then the left column: in two columns the middle is the gap between them.
+        const el = [0.5, 0.28].map(x => document.elementFromPoint(window.innerWidth * x, y)).map(hit => hit && hit.closest(BLOCKS)).find(Boolean);
+        if (!el || el.closest('header.top, .rail') || found.some(p => p.el === el)) continue;
         const b = el.getBoundingClientRect();
-        places.push({ el, y, part: b.height ? (y - b.top) / b.height : 0 });
+        found.push({ el, y, part: b.height ? (y - b.top) / b.height : 0 });
       }
+      keep(found);
     }
     function restore() {
       const p = places.find(p => p.el.getClientRects().length);
@@ -251,13 +254,13 @@
       known = window.scrollY;
     }
     function hold() {
-      if (!on) places = [];   // back at the top since the last note
+      if (!on) keep([]);   // back at the top since the last note
       if (!places.length) return;
       restore();
       requestAnimationFrame(() => { if (Math.abs(window.scrollY - known) <= 1) restore(); });   // once more, for text that settled late
     }
     // The text moved otherwise: the old place is void at once, or turning a phone while it still scrolls would jump back.
-    function moved() { places = []; clearTimeout(noting); noting = setTimeout(note, 100); }
+    function moved() { keep([]); clearTimeout(noting); noting = setTimeout(note, 100); }
     let last = -1000;   // when the reader last scrolled or began to
     function scrolling() { return performance.now() - last < 150; }
     function reader() { last = performance.now(); if (hub) moved(); }

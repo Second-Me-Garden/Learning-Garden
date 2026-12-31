@@ -12,6 +12,8 @@
 //   turn-while-scrolling, scroll-after-turn, end-then-turn, top-then-turn, home-key-then-turn (body.hub only)
 //                                 putting the text back never undoes or stops the reader's own scroll
 //   way-in-still-plays            no inline animation or measuring class is left behind
+//   hub-*                         on the real home page, at four depths: a window dragged narrower, then wider again after a
+//                                 pause; two columns turned to one and back (1180 by 820 and 820 by 1180)
 // Run it after any change to headerDock or to the header's styles or markup. Needs Node 22 (built-in WebSocket) and
 // the browser that scripts/lib/browser.sh finds.
 //
@@ -23,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 8;
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 8 + 4;
 const work = join(ROOT, '.renders'), page = join(work, 'header-fixture.html');
 mkdirSync(work, { recursive: true });
 writeFileSync(page, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -150,12 +152,40 @@ async function probe(cdp, W) {
   r = await js('T.rest()'); result(r.animations > 0 && !r.inline && !r.measuring, 'way-in-still-plays', r);
 }
 
+// The fixture has one column and no cards, so what breaks at the real page's breakpoints shows only there.
+async function probeHub(cdp) {
+  const js = async expression => { const r = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
+  const size = (width, height) => cdp('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  const worst = { 'hub-drag-narrower': [], 'hub-drag-wider': [], 'hub-two-columns-to-one': [], 'hub-one-column-to-two': [] };
+  const read = async (part, x) => {   // go there and take hold of the text at the reading line
+    await js(`scrollTo({ top: ${part} * (document.documentElement.scrollHeight - innerHeight), behavior: 'instant' })`); await sleep(500);
+    if (!await js(`(() => { window.held = null; for (let y = 100; y <= 300 && !held; y += 20) for (const x of ${JSON.stringify(x)}) { const hit = document.elementFromPoint(innerWidth * x, y); held = held || hit && hit.closest('p, li, h2, h3'); } window.heldAt = held && held.getBoundingClientRect().top; return !!held; })()`)) throw new Error(`hub: no text at ${part}`);
+  };
+  const moved = async name => { await sleep(500); worst[name].push(Math.round(await js('held.getBoundingClientRect().top - heldAt'))); };
+  await size(1000, 700); await cdp('Page.navigate', { url: pathToFileURL(join(ROOT, 'index.html')).href });
+  for (let i = 0; !await js('document.readyState === "complete" && !!document.querySelector("body.hub header.top")'); i++) { if (i > 300) throw new Error('hub: loading never happened'); await sleep(10); }
+  await js('document.fonts.ready.then(() => 1)');
+  for (const part of [0.3, 0.5, 0.6, 0.75]) {
+    await size(1000, 700); await sleep(200); await read(part, [0.5]);
+    for (let w = 960; w >= 400; w -= 40) { await size(w, 700); await sleep(30); }
+    await moved('hub-drag-narrower');
+    // Reading a position here lays the page out before its resize event, as a real window may: the browser's own
+    // correction then comes first and must not pass for the reader scrolling.
+    for (let w = 440; w <= 1000; w += 40) { size(w, 700); await js('held.getBoundingClientRect().top + scrollY'); await sleep(30); }
+    await moved('hub-drag-wider');
+    await size(1180, 820); await sleep(200); await read(part, [0.5, 0.28]); await size(820, 1180); await moved('hub-two-columns-to-one');
+    await size(820, 1180); await sleep(200); await read(part, [0.5]); await size(1180, 820); await moved('hub-one-column-to-two');
+  }
+  for (const [name, all] of Object.entries(worst)) { const ok = all.length === 4 && all.every(d => Math.abs(d) <= 60); ok ? passed++ : failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}  ${JSON.stringify({ moved: all })}`); }
+}
+
 let close = () => chrome.kill();
 try {
   const cdp = await connect();
   close = () => cdp('Browser.close');   // a clean end also ends its helper processes
   await cdp('Page.enable');
   for (const W of WIDTHS) await probe(cdp, W);
+  await probeHub(cdp);
 } catch (e) { failed++; console.log(`FAIL ${e.message}`); }
 close(); setTimeout(() => chrome.kill('SIGKILL'), 5000).unref(); await ended;
 // The browser's helper processes may still be writing for a moment; a leftover temporary folder is no test failure.
