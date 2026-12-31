@@ -198,11 +198,13 @@
     function onScroll() { update(); }
     measure();
     // Only the width changes the header; a phone's address bar changes the height all the time.
-    window.addEventListener('resize', () => { if (window.innerWidth !== width) { measure(); hold(); } });
+    window.addEventListener('resize', () => { if (window.innerWidth !== width) { measure(); if (hub) hold(); } });
 
-    // Keep the place when the width changes (a phone turned round). Browsers do this themselves, but Chrome gives up
-    // as soon as the padding or maximum width around the text changes, and every breakpoint here does that.
+    // Hub only: keep the place when the width changes (a phone turned round). Browsers do this themselves, but Chrome
+    // gives up as soon as the padding or maximum width around the text changes, as a card's does on a phone, and the
+    // cards' heights differ between the two layouts. Other pages leave it to the browser, as they always have.
     // After each scroll, note what is at the reading line and how far down it the line is; put that back afterwards.
+    const hub = document.body.classList.contains('hub');
     const LINE = 100, BLOCKS = 'p,li,h1,h2,h3,h4,pre,tr,figcaption,summary,dt,dd,svg';
     let places = [], holding = null;
     function note() {
@@ -232,8 +234,10 @@
     }
     let noting = null;
     const noteSoon = () => { clearTimeout(noting); noting = setTimeout(note, 100); };
-    window.addEventListener('scroll', noteSoon, { passive: true });
-    for (const type of ['click', 'lg-lang']) document.addEventListener(type, noteSoon);   // these can move the text without a scroll
+    if (hub) {
+      window.addEventListener('scroll', noteSoon, { passive: true });
+      for (const type of ['click', 'lg-lang']) document.addEventListener(type, noteSoon);   // these can move the text without a scroll
+    }
     // Docked, two frames later: the browser first settles the scroll position for the other language's text.
     document.addEventListener('lg-lang', () => { if (on) requestAnimationFrame(() => requestAnimationFrame(measure)); else measure(); });
     window.addEventListener('scroll', onScroll, { passive: true });

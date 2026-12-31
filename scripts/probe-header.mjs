@@ -6,8 +6,8 @@
 //   height-change-docked          a phone's address bar hiding replays and moves nothing
 //   language-docked               the text being read stays where it is
 //   language-/width-on-the-way-out  no half-way height is stored, and the content is at once where it stays
-//   width-change-docked, rotate-docked  a narrower window (1000 to 700 px) and a phone turned round (844 by 390 to
-//                                 390 by 844) keep the text being read where it is, also after a language switch
+//   width-change-docked           a window narrowed from 1000 to 700 px keeps the text being read in view
+//   rotate-docked (body.hub only) a phone turned round (844 by 390 to 390 by 844) does too, after a language switch
 //   way-in-still-plays            no inline animation or measuring class is left behind
 // Run it after any change to headerDock or to the header's styles or markup. Needs Node 22 (built-in WebSocket) and
 // the browser that scripts/lib/browser.sh finds.
@@ -24,7 +24,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320,
 const work = join(ROOT, '.renders'), page = join(work, 'header-fixture.html');
 mkdirSync(work, { recursive: true });
 writeFileSync(page, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="../assets/style.css"><script src="../assets/theme.js"></script><script src="../assets/lang.js"></script></head><body><div class="wrap">
+<link rel="stylesheet" href="../assets/style.css"><script src="../assets/theme.js"></script><script src="../assets/lang.js"></script></head><body><script>if (location.search === '?hub') document.body.className = 'hub';</script><div class="wrap">
 <header class="top"><a class="brand" href="#"><span class="mark" aria-hidden="true"><img src="../assets/brand/symbol.svg" alt=""></span><span class="wordmark">Learning Garden</span></a>
 <a class="crumb" href="#">Topic</a><span class="crumb current" lang="zh-CN">Short</span><span class="crumb current" lang="en">A long lesson title that needs a second line on every phone, and on a desktop window too when it goes on and on like this one does, to its end</span>
 <span class="spacer"></span><button class="lang" type="button">EN</button><button class="theme" type="button">o</button></header><h1>Fixture</h1><div class="plain">
@@ -80,7 +80,7 @@ async function probe(cdp, W) {
   const until = async (want, what) => { for (let i = 0; i < 300; i++) { if (await js(want)) return; await sleep(10); } throw new Error(`${W} px: ${what} never happened`); };
   const scroll = async (y, docked) => { await js(`T.go(${y})`); await until(`T.docked() === ${docked}`, docked ? 'docking' : 'undocking'); };
   const result = (ok, name, info) => { ok ? passed++ : failed++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${W} ${name}  ${JSON.stringify(info)}`); };
-  const fresh = async () => { await size(W, 800); await js('localStorage.setItem("lg-lang", "zh-CN")').catch(() => {}); await cdp('Page.navigate', { url: pathToFileURL(page).href }); await until('document.readyState === "complete" && !!document.querySelector("header.top")', 'loading'); await js('document.fonts.ready.then(() => 1)'); await js(`(${helpers})()`); await js('T.lang("zh-CN")'); await sleep(100); };
+  const fresh = async (query = '') => { await size(W, 800); await js('localStorage.setItem("lg-lang", "zh-CN")').catch(() => {}); await cdp('Page.navigate', { url: pathToFileURL(page).href + query }); await until('document.readyState === "complete" && !!document.querySelector("header.top")', 'loading'); await js('document.fonts.ready.then(() => 1)'); await js(`(${helpers})()`); await js('T.lang("zh-CN")'); await sleep(100); };
 
   await fresh();
   await js('T.start("place")'); await scroll(900, true); await sleep(700);
@@ -111,9 +111,9 @@ async function probe(cdp, W) {
   const turn = { 1000: ['width-change-docked', [1000, 800], [700, 800]], 390: ['rotate-docked', [844, 390], [390, 844]] }[W];
   if (turn) {
     const [name, from, to] = turn;
-    await fresh(); await size(...from); await scroll(900, true); await js('T.lang("en")'); await js('T.go(T.textAt() - 90)'); await sleep(700);
+    await fresh(W === 390 ? '?hub' : ''); await size(...from); await scroll(900, true); await js('T.lang("en")'); await js('T.go(T.textAt() - 90)'); await sleep(700);
     const before = await js('T.textAt() - scrollY'); await size(...to); await sleep(600);
-    r = { moved: Math.round(Math.abs(await js('T.textAt() - scrollY') - before)) }; result(r.moved <= 20, name, r);
+    r = { moved: Math.round(Math.abs(await js('T.textAt() - scrollY') - before)) }; result(r.moved <= (W === 390 ? 20 : 120), name, r);
     await js('T.go(0)'); await sleep(700);
   }
   await scroll(900, true); await sleep(60);
