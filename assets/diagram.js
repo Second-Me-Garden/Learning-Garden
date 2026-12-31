@@ -198,7 +198,13 @@
     function onScroll() { update(); }
     measure();
     // Only the width changes the header; a phone's address bar changes the height all the time.
-    window.addEventListener('resize', () => { if (window.innerWidth !== width) { measure(); if (hub) hold(); } });
+    window.addEventListener('resize', () => {
+      if (window.innerWidth === width) return;
+      const y = window.scrollY, end = document.documentElement.scrollHeight - window.innerHeight;
+      if (Math.abs(y - known) > 1 && y < end - 1) places = [];   // the reader jumped in this very frame
+      measure();
+      if (hub) hold();
+    });
 
     // Hub only: keep the place when the width changes (a phone turned round). Browsers do this themselves, but Chrome
     // gives up as soon as the padding or maximum width around the text changes, as a card's does on a phone, and the
@@ -206,10 +212,10 @@
     // After each scroll, note what is at the reading line and how far down it the line is; put that back afterwards.
     const hub = document.body.classList.contains('hub');
     const LINE = 100, BLOCKS = 'p,li,h1,h2,h3,h4,pre,tr,figcaption,summary,dt,dd,svg';
-    let places = [], holding = null;
+    let places = [], known = 0, noting = null;   // known: the scroll position the places go with
     function note() {
-      if (holding) return;
       places = [];
+      known = window.scrollY;
       if (!on) return;   // at the top there is nothing to keep
       for (let y = LINE; y <= LINE + 200 && places.length < 3; y += 20) {
         const hit = document.elementFromPoint(window.innerWidth / 2, y), el = hit && hit.closest(BLOCKS);
@@ -223,20 +229,19 @@
       if (!p) return;
       const b = p.el.getBoundingClientRect(), off = b.top + p.part * b.height - p.y;
       if (Math.abs(off) > 1) window.scrollBy({ top: off, behavior: 'instant' });
+      known = window.scrollY;
     }
     function hold() {
       if (!on) places = [];   // back at the top since the last note
       if (!places.length) return;
-      clearTimeout(holding);
-      holding = setTimeout(() => { restore(); holding = null; note(); }, 150);
       restore();
-      requestAnimationFrame(() => { if (holding) restore(); });   // again after the browser's own correction
+      requestAnimationFrame(() => { if (Math.abs(window.scrollY - known) <= 1) restore(); });   // once more, for text that settled late
     }
-    let noting = null;
-    const noteSoon = () => { clearTimeout(noting); noting = setTimeout(note, 100); };
+    // The text moved otherwise: the old place is void at once, or turning a phone while it still scrolls would jump back.
+    function moved() { places = []; clearTimeout(noting); noting = setTimeout(note, 100); }
     if (hub) {
-      window.addEventListener('scroll', noteSoon, { passive: true });
-      for (const type of ['click', 'lg-lang']) document.addEventListener(type, noteSoon);   // these can move the text without a scroll
+      window.addEventListener('scroll', () => { if (Math.abs(window.scrollY - known) > 1) moved(); }, { passive: true });
+      for (const type of ['click', 'lg-lang']) document.addEventListener(type, moved);   // these can move the text without a scroll
     }
     // Docked, two frames later: the browser first settles the scroll position for the other language's text.
     document.addEventListener('lg-lang', () => { if (on) requestAnimationFrame(() => requestAnimationFrame(measure)); else measure(); });

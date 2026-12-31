@@ -8,6 +8,7 @@
 //   language-/width-on-the-way-out  no half-way height is stored, and the content is at once where it stays
 //   width-change-docked           a window narrowed from 1000 to 700 px keeps the text being read in view
 //   rotate-docked (body.hub only) a phone turned round (844 by 390 to 390 by 844) does too, after a language switch
+//   turn-while-scrolling, scroll-after-turn (body.hub only)  putting the text back never undoes the reader's own scroll
 //   way-in-still-plays            no inline animation or measuring class is left behind
 // Run it after any change to headerDock or to the header's styles or markup. Needs Node 22 (built-in WebSocket) and
 // the browser that scripts/lib/browser.sh finds.
@@ -20,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 2;
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..'), WIDTHS = [320, 390, 1000], CASES = 7 * WIDTHS.length + 4;
 const work = join(ROOT, '.renders'), page = join(work, 'header-fixture.html');
 mkdirSync(work, { recursive: true });
 writeFileSync(page, `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -114,6 +115,16 @@ async function probe(cdp, W) {
     await fresh(W === 390 ? '?hub' : ''); await size(...from); await scroll(900, true); await js('T.lang("en")'); await js('T.go(T.textAt() - 90)'); await sleep(700);
     const before = await js('T.textAt() - scrollY'); await size(...to); await sleep(600);
     r = { moved: Math.round(Math.abs(await js('T.textAt() - scrollY') - before)) }; result(r.moved <= (W === 390 ? 20 : 120), name, r);
+    if (W === 390) {
+      // Scroll on from a place that was noted, one step a frame, and turn the phone without a pause.
+      const steps = n => js(`(async () => { for (let i = 0; i < ${n}; i++) { scrollBy({ top: 100, behavior: 'instant' }); await new Promise(requestAnimationFrame); } return scrollY; })()`);
+      await size(...from); await sleep(400); await js('T.go(900)'); await sleep(500);
+      let at = await steps(20); await size(...to); await sleep(500);
+      r = { scrolledTo: at, after: await js('scrollY') }; result(r.after >= at - 20, 'turn-while-scrolling', r);
+      await size(...from); await sleep(400); await js('T.go(1500)'); await sleep(500); await size(...to);
+      at = await steps(5); await sleep(500);
+      r = { scrolledTo: at, after: await js('scrollY') }; result(Math.abs(r.after - at) <= 20, 'scroll-after-turn', r);
+    }
     await js('T.go(0)'); await sleep(700);
   }
   await scroll(900, true); await sleep(60);
